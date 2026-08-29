@@ -1,0 +1,42 @@
+function parseStatus(raw) {
+  try {
+    var value = JSON.parse(String(raw || ""))
+    if (!value || value.schema_version !== 1 || !value.device)
+      return { ok: false, error: "Unsupported status response" }
+    return { ok: true, value: value, error: "" }
+  } catch (error) {
+    return { ok: false, error: "Invalid status response" }
+  }
+}
+
+function capability(status, name) {
+  if (!status || !status[name]) return null
+  var item = status[name]
+  return item.available && item.value ? item.value : null
+}
+
+function capabilityError(status, name) {
+  if (!status || !status[name] || status[name].available) return ""
+  return String(status[name].error || "Unavailable")
+}
+
+function firstError(status) {
+  var names = ["battery_health", "power", "fans", "display", "preferences", "power_source"]
+  for (var i = 0; i < names.length; i++) {
+    var error = capabilityError(status, names[i])
+    if (error !== "") return error
+  }
+  return ""
+}
+
+function titleCase(value) {
+  var text = String(value || "")
+  return text.length ? text.charAt(0).toUpperCase() + text.slice(1) : "Unknown"
+}
+
+function powerMode(power) {
+  if (!power) return ""
+  var cpu = String(power.cpu || "")
+  var gpu = String(power.gpu || "")
+  return cpu === gpu ? cpu : "mixed"
+}

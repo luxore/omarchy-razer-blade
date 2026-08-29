@@ -1,0 +1,2 @@
+# Grant the active local session access only to the Razer Blade 15 (2023).
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="029e", TAG+="uaccess"

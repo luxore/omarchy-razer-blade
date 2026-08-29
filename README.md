@@ -1,33 +1,34 @@
-# Razer Blade Control for Omarchy
+<h1 align="center">Razer Blade Control</h1>
 
-Native Razer Blade controls in the Omarchy bar, backed by a small Rust CLI.
+<p align="center">
+  Native Razer Blade firmware, cooling, battery, and display controls for Omarchy
+</p>
 
-![Razer Blade Control panel](preview.png)
+<p align="center">
+  <a href="https://omarchy.org"><img alt="Omarchy 4" src="https://img.shields.io/badge/Omarchy-4.0-8bd450?style=flat-square&labelColor=111111"></a>
+  <a href="LICENSE"><img alt="GPL-2.0 license" src="https://img.shields.io/badge/license-GPL--2.0-f5f5f5?style=flat-square&labelColor=111111"></a>
+</p>
 
-The panel exposes:
+<p align="center">
+  <img src="preview.png" width="430" alt="Razer Blade Control showing firmware power, cooling, display refresh, and battery health controls in the Omarchy bar">
+</p>
 
-- Razer firmware power presets: Balanced, Gaming, Creator, and Silent
-- Cooling mode: firmware-managed Auto or a fixed 5000 RPM Max setpoint
-- Internal display refresh rate, using the modes Hyprland reports
-- Battery Health Optimizer state and charge threshold
-- Optional AC/battery automation for display refresh and Blade firmware profiles
+Razer Blade Control puts the laptop's Blade-specific controls in one Omarchy
+panel: firmware power profiles, fan mode, Battery Health Optimizer, internal
+display refresh, and optional AC/battery automation.
 
-Polychromatic remains the single owner of keyboard RGB, keyboard brightness, and lid-logo lighting. This project deliberately does not duplicate those controls.
+It deliberately leaves keyboard RGB, keyboard brightness, and lid-logo lighting
+to [Polychromatic](https://polychromatic.app/). Blade firmware profiles also
+remain independent of Omarchy's operating-system power profile.
 
-## Hardware support
+## Compatibility
 
-The initial release supports the Razer Blade 15 (2023), USB ID `1532:029e`. The udev rule is restricted to that exact device.
-
-Auto/Max fan control reads the firmware's mode and both zone setpoints after every write. Auto leaves temperature control with the laptop firmware; Max fixes both zones at 5000 RPM.
-
-Power-aware preferences are disabled by default. When enabled, the already-loaded bar plugin reconciles them at shell startup and whenever UPower reports an AC/battery transition. It does not install a daemon, background service, or boot hook. Blade profiles control Razer firmware; Omarchy power profiles remain an independent operating-system layer.
-
-## Requirements
-
-- Omarchy Quattro 4.0 or newer
-- Rust 1.92 or newer
-- `hyprctl` (included with Omarchy)
 - Razer Blade 15 (2023), USB ID `1532:029e`
+- Omarchy 4 with Quickshell and `hyprctl`
+- Rust 1.92 or newer
+
+The udev rule and hardware protocol are restricted to that exact Blade model.
+Other Razer laptops are not supported by this release.
 
 ## Install
 
@@ -41,11 +42,62 @@ omarchy plugin enable io.github.luxore.razer-blade --section right
 omarchy restart shell
 ```
 
-The scoped udev rule gives the active local session access to the laptop HID interface. Runtime changes do not invoke `sudo` or Polkit.
+Only the device-specific udev rule requires root. It grants the active local
+session access to this Blade's HID interface. Runtime controls never invoke
+`sudo` or Polkit, and the plugin installs no daemon, service, or boot hook.
+
+## Controls
+
+| Control | Behavior |
+| --- | --- |
+| Blade performance | Balanced, Gaming, Creator, or Silent firmware profile |
+| Cooling | Firmware-managed Auto or a verified 5000 RPM Max setpoint for both zones |
+| Internal display | Any native-resolution refresh rate reported by Hyprland |
+| Battery health | Battery Health Optimizer on or off, with a 50–80% charge limit |
+| Automation | Separate display refresh and Blade profile choices for AC and battery power |
+
+Automation is off by default. When enabled, the loaded panel reconciles the
+selected settings at shell startup and whenever UPower reports a power-source
+change. It does not run a separate background process.
+
+Every hardware mutation is read back immediately. A command fails instead of
+reporting success when the firmware does not confirm the requested value.
+
+## CLI
+
+The panel and automation use the same `razer-blade` CLI:
+
+```bash
+razer-blade status
+razer-blade set power gaming
+razer-blade set fan max
+razer-blade set charge --threshold 80 on
+razer-blade set refresh 60
+razer-blade preferences display --enabled on --ac 240 --battery 60
+razer-blade preferences power --enabled on --ac balanced --battery silent
+razer-blade reconcile
+```
+
+`razer-blade status` returns one JSON document containing device connectivity,
+firmware power, fan mode and setpoints, battery health, display modes, live power
+source, and automation preferences.
+
+Preferences live in `$XDG_CONFIG_HOME/omarchy-razer-blade/preferences.json`, or
+`~/.config/omarchy-razer-blade/preferences.json` when `XDG_CONFIG_HOME` is not
+set.
+
+## Update
+
+```bash
+omarchy plugin update io.github.luxore.razer-blade --yes
+cd "$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade"
+cargo build --locked --release
+install -Dm0755 target/release/razer-blade "$HOME/.local/bin/razer-blade"
+sudo ./scripts/install-udev-rule
+omarchy restart shell
+```
 
 ## Remove
-
-Disable the plugin first, then remove the device rule, CLI, and checkout:
 
 ```bash
 omarchy plugin disable io.github.luxore.razer-blade
@@ -55,47 +107,33 @@ omarchy plugin remove io.github.luxore.razer-blade --yes
 omarchy restart shell
 ```
 
-Preferences are intentionally preserved in `~/.config/omarchy-razer-blade`. Remove that directory separately if you do not want to keep them.
-
-## CLI
-
-Every mutation performs an immediate readback and fails if the requested value is not confirmed.
-
-```bash
-razer-blade status
-razer-blade set power balanced
-razer-blade set power gaming
-razer-blade set custom --cpu 1 --gpu 1
-razer-blade set fan auto
-razer-blade set fan max
-razer-blade set charge off --threshold 80
-razer-blade set refresh 240
-razer-blade preferences show
-razer-blade preferences display --enabled on --ac 240 --battery 60
-razer-blade preferences power --enabled on --ac balanced --battery silent
-razer-blade reconcile
-```
-
-`razer-blade status` returns one stable JSON document for the device, battery health, firmware power, fan mode/setpoints, display, live power source, and preferences. Preferences are stored at `$XDG_CONFIG_HOME/omarchy-razer-blade/preferences.json`, or `~/.config/omarchy-razer-blade/preferences.json` when `XDG_CONFIG_HOME` is unset.
+Removal preserves automation preferences in `~/.config/omarchy-razer-blade`.
+Delete that directory separately if you do not want to keep them.
 
 ## Development
 
 ```bash
-cargo test
 cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo build --release
-qmlformat -i Panel.qml ControlsPane.qml PreferencesPane.qml
+cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo build --locked --release
 qmllint -I /usr/share/omarchy/shell Panel.qml ControlsPane.qml PreferencesPane.qml
 omarchy plugin validate .
 ```
 
-## Attribution and trademarks
+## Support
 
-The Razer feature-report implementation is derived from the GPL-2.0-only `Razer-Linux/razer-laptop-control-no-dkms` project. The Razer icon is from Simple Icons and distributed under CC0 1.0.
+Open a [GitHub issue](https://github.com/luxore/omarchy-razer-blade/issues) with
+the output of `razer-blade status` and `lsusb -d 1532:`. Remove anything you do
+not want to share before posting diagnostic output publicly.
 
-Razer and the triple-headed snake logo are trademarks of Razer Inc. This project is independent and is not affiliated with or endorsed by Razer Inc. Polychromatic and OpenRazer are separate projects and are not bundled here.
+## License and trademarks
 
-## License
+Code is GPL-2.0-only. The Razer feature-report implementation is derived from
+the GPL-2.0-only
+[`Razer-Linux/razer-laptop-control-no-dkms`](https://github.com/Razer-Linux/razer-laptop-control-no-dkms)
+project. The bundled Razer icon comes from
+[Simple Icons](https://simpleicons.org/) under CC0 1.0.
 
-GPL-2.0-only. See `LICENSE`.
+Razer and the triple-headed snake logo are trademarks of Razer Inc. This
+independent project is not affiliated with or endorsed by Razer Inc.

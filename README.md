@@ -24,8 +24,7 @@ remain independent of Omarchy's operating-system power profile.
 ## Compatibility
 
 - Razer Blade 15 (2023), USB ID `1532:029e`
-- Omarchy 4 with Quickshell and `hyprctl`
-- Rust 1.92 or newer
+- x86_64 Omarchy 4 with Quickshell and `hyprctl`
 
 The udev rule and hardware protocol are restricted to that exact Blade model.
 Other Razer laptops are not supported by this release.
@@ -33,18 +32,21 @@ Other Razer laptops are not supported by this release.
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/luxore/omarchy-razer-blade.git --yes
-cd "$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade"
-cargo build --locked --release
-install -Dm0755 target/release/razer-blade "$HOME/.local/bin/razer-blade"
-sudo ./scripts/install-udev-rule
-omarchy plugin enable io.github.luxore.razer-blade --section right
-omarchy restart shell
+omarchy plugin add https://github.com/luxore/omarchy-razer-blade.git --enable --yes
 ```
 
-Only the device-specific udev rule requires root. It grants the active local
-session access to this Blade's HID interface. Runtime controls never invoke
-`sudo` or Polkit, and the plugin installs no daemon, service, or boot hook.
+Open the Razer icon and choose **Authorize hardware access**. Omarchy presents
+one system-authentication prompt, then installs a udev rule granting the active
+local session access only to USB device `1532:029e`.
+
+The plugin includes its x86_64 helper, so users do not need Rust or a separate
+build step. Runtime controls are unprivileged, and the plugin installs no
+daemon, service, boot hook, or sudoers policy.
+
+The matched USB device also exposes the Blade's internal keyboard interfaces.
+The udev rule therefore lets software in the active local session read and
+write those hidraw interfaces. This is the access model used by OpenRazer,
+narrowed here to one Razer product ID.
 
 ## Controls
 
@@ -65,20 +67,21 @@ reporting success when the firmware does not confirm the requested value.
 
 ## CLI
 
-The panel and automation use the same `razer-blade` CLI:
+The panel and automation use the same bundled CLI:
 
 ```bash
-razer-blade status
-razer-blade set power gaming
-razer-blade set fan max
-razer-blade set charge --threshold 80 on
-razer-blade set refresh 60
-razer-blade preferences display --enabled on --ac 240 --battery 60
-razer-blade preferences power --enabled on --ac balanced --battery silent
-razer-blade reconcile
+RAZER_BLADE="$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade/bin/razer-blade"
+"$RAZER_BLADE" status
+"$RAZER_BLADE" set power gaming
+"$RAZER_BLADE" set fan max
+"$RAZER_BLADE" set charge --threshold 80 on
+"$RAZER_BLADE" set refresh 60
+"$RAZER_BLADE" preferences display --enabled on --ac 240 --battery 60
+"$RAZER_BLADE" preferences power --enabled on --ac balanced --battery silent
+"$RAZER_BLADE" reconcile
 ```
 
-`razer-blade status` returns one JSON document containing device connectivity,
+The `status` command returns one JSON document containing device connectivity,
 firmware power, fan mode and setpoints, battery health, display modes, live power
 source, and automation preferences.
 
@@ -90,21 +93,14 @@ set.
 
 ```bash
 omarchy plugin update io.github.luxore.razer-blade --yes
-cd "$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade"
-cargo build --locked --release
-install -Dm0755 target/release/razer-blade "$HOME/.local/bin/razer-blade"
-sudo ./scripts/install-udev-rule
-omarchy restart shell
 ```
 
 ## Remove
 
 ```bash
 omarchy plugin disable io.github.luxore.razer-blade
-sudo "$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade/scripts/uninstall-udev-rule"
-rm -- "$HOME/.local/bin/razer-blade"
+pkexec "$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade/scripts/uninstall-udev-rule"
 omarchy plugin remove io.github.luxore.razer-blade --yes
-omarchy restart shell
 ```
 
 Removal preserves automation preferences in `~/.config/omarchy-razer-blade`.
@@ -116,16 +112,22 @@ Delete that directory separately if you do not want to keep them.
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo build --locked --release
-qmllint -I /usr/share/omarchy/shell Panel.qml ControlsPane.qml PreferencesPane.qml
+./scripts/build-bundled-helper
+qmltestrunner -input tests
+qmllint -I /usr/share/omarchy/shell Panel.qml ControlsPane.qml DeviceAccessPane.qml PreferencesPane.qml
 omarchy plugin validate .
 ```
+
+`scripts/build-bundled-helper` uses the pinned Rust toolchain, strips symbols
+and build IDs, remaps local source paths, and writes `bin/razer-blade`. Review
+the source under `src/`; the bundled executable exists only to keep marketplace
+installation self-contained.
 
 ## Support
 
 Open a [GitHub issue](https://github.com/luxore/omarchy-razer-blade/issues) with
-the output of `razer-blade status` and `lsusb -d 1532:`. Remove anything you do
-not want to share before posting diagnostic output publicly.
+the output of the bundled CLI's `status` command and `lsusb -d 1532:`. Remove
+anything you do not want to share before posting diagnostic output publicly.
 
 ## License and trademarks
 

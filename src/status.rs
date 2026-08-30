@@ -27,6 +27,16 @@ pub struct Device {
     pub name: &'static str,
     pub usb_id: &'static str,
     pub connected: bool,
+    pub access: DeviceAccess,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceAccess {
+    Ready,
+    PermissionDenied,
+    NotFound,
+    Error,
 }
 
 impl<T: Serialize> Capability<T> {
@@ -49,6 +59,12 @@ impl<T: Serialize> Capability<T> {
 pub fn collect() -> Status {
     let hid = hid::BladeHid::discover();
     let connected = !matches!(hid, Err(crate::error::Error::DeviceNotFound));
+    let access = match &hid {
+        Ok(_) => DeviceAccess::Ready,
+        Err(crate::error::Error::PermissionDenied) => DeviceAccess::PermissionDenied,
+        Err(crate::error::Error::DeviceNotFound) => DeviceAccess::NotFound,
+        Err(_) => DeviceAccess::Error,
+    };
     let (battery_health, power, fans) = match hid {
         Ok(device) => (
             Capability::from_result(device.battery_health()),
@@ -82,6 +98,7 @@ pub fn collect() -> Status {
             name: "Razer Blade 15 (2023)",
             usb_id: "1532:029E",
             connected,
+            access,
         },
         battery_health,
         power,
@@ -89,5 +106,18 @@ pub fn collect() -> Status {
         fans,
         preferences: Capability::from_result(preferences::load()),
         power_source: Capability::from_result(preferences::power_source()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_access_serializes_for_the_setup_state() {
+        assert_eq!(
+            serde_json::to_string(&DeviceAccess::PermissionDenied).unwrap(),
+            r#""permission_denied""#
+        );
     }
 }

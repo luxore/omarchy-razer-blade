@@ -464,6 +464,8 @@ const fn hid_iowr(number: u64, size: usize) -> libc::c_ulong {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::tempdir;
 
     #[test]
     fn report_layout_and_crc_match_razer_protocol() {
@@ -492,5 +494,23 @@ mod tests {
         assert!(validate_threshold(49).is_err());
         assert!(validate_threshold(81).is_err());
         assert!(validate_threshold(67).is_err());
+    }
+
+    #[test]
+    fn matching_device_without_access_reports_permission_denied() {
+        let sys = tempdir().unwrap();
+        let dev = tempdir().unwrap();
+        let device = sys.path().join("hidraw0/device");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(device.join("uevent"), format!("{HID_ID}\n")).unwrap();
+
+        let hidraw = dev.path().join("hidraw0");
+        fs::write(&hidraw, []).unwrap();
+        fs::set_permissions(&hidraw, fs::Permissions::from_mode(0o000)).unwrap();
+
+        assert!(matches!(
+            BladeHid::discover_in(sys.path(), dev.path()),
+            Err(Error::PermissionDenied)
+        ));
     }
 }

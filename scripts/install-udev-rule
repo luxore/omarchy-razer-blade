@@ -5,7 +5,7 @@ readonly source_rule="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/pac
 readonly target_rule="/etc/udev/rules.d/70-omarchy-razer-blade.rules"
 
 if (( EUID != 0 )); then
-  echo "Run this installer as root (for example: sudo $0)" >&2
+  echo "Hardware access setup requires administrator authorization" >&2
   exit 1
 fi
 

@@ -29,6 +29,11 @@ function firstError(status) {
   return ""
 }
 
+function deviceAccess(status) {
+  if (!status || !status.device) return ""
+  return String(status.device.access || "")
+}
+
 function titleCase(value) {
   var text = String(value || "")
   return text.length ? text.charAt(0).toUpperCase() + text.slice(1) : "Unknown"

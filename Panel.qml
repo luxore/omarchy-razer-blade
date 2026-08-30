@@ -15,19 +15,25 @@ Panel {
     property string statusError: ""
     property string actionError: ""
     property string automationError: ""
+    property string setupError: ""
     property string actionKind: ""
     property bool loading: false
     property bool pendingReconcile: false
+    property bool initialReconcileDone: false
+    readonly property string pluginDir: Quickshell.env("HOME") + "/.config/omarchy/plugins/" + moduleName
+    readonly property string helperPath: pluginDir + "/bin/razer-blade"
     readonly property var power: Model.capability(status, "power")
     readonly property var fans: Model.capability(status, "fans")
     readonly property var charge: Model.capability(status, "battery_health")
     readonly property var display: Model.capability(status, "display")
     readonly property var preferences: Model.capability(status, "preferences")
     readonly property var powerSource: Model.capability(status, "power_source")
-    readonly property string visibleError: actionError !== "" ? actionError : (automationError !== "" ? automationError : statusError)
+    readonly property string deviceAccess: Model.deviceAccess(status)
+    readonly property bool needsDeviceAccess: deviceAccess === "permission_denied"
+    readonly property string visibleError: needsDeviceAccess ? setupError : (actionError !== "" ? actionError : (automationError !== "" ? automationError : statusError))
     readonly property string powerMode: Model.powerMode(power)
-    readonly property bool ready: !!(status && status.device && status.device.connected)
-    readonly property bool busy: actionProc.running
+    readonly property bool ready: deviceAccess === "ready"
+    readonly property bool busy: actionProc.running || setupProc.running
     readonly property var powerOptions: [{
         "value": "balanced",
         "label": "Balanced"
@@ -88,6 +94,10 @@ Panel {
         }
         status = parsed.value;
         statusError = Model.firstError(status);
+        if (ready && !initialReconcileDone) {
+            initialReconcileDone = true;
+            Qt.callLater(scheduleReconcile);
+        }
     }
 
     function runCommand(args, kind) {
@@ -101,8 +111,16 @@ Panel {
         if (kind !== "reconcile")
             actionError = "";
 
-        actionProc.command = ["razer-blade"].concat(args);
+        actionProc.command = [helperPath].concat(args);
         actionProc.running = true;
+    }
+
+    function authorizeDeviceAccess() {
+        if (!needsDeviceAccess || setupProc.running)
+            return ;
+
+        setupError = "";
+        setupProc.running = true;
     }
 
     function runSet(args) {
@@ -131,10 +149,13 @@ Panel {
 
     function heroMeta() {
         if (busy)
-            return actionKind === "reconcile" ? "APPLYING POWER PREFERENCES" : "APPLYING";
+            return setupProc.running ? "AUTHORIZING HARDWARE" : (actionKind === "reconcile" ? "APPLYING POWER PREFERENCES" : "APPLYING");
 
         if (loading && !status)
             return "READING HARDWARE";
+
+        if (needsDeviceAccess)
+            return "SETUP REQUIRED";
 
         if (visibleError !== "")
             return "NEEDS ATTENTION";
@@ -156,6 +177,9 @@ Panel {
     }
 
     function tooltip() {
+        if (needsDeviceAccess)
+            return "Razer Blade setup required";
+
         if (!ready)
             return "Razer Blade controls unavailable";
 
@@ -166,7 +190,7 @@ Panel {
     ipcTarget: moduleName
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
-    Component.onCompleted: scheduleReconcile()
+    Component.onCompleted: refresh()
     onOpenedChanged: {
         if (opened)
             refresh();
@@ -175,7 +199,8 @@ Panel {
 
     Connections {
         function onOnBatteryChanged() {
-            root.scheduleReconcile();
+            if (root.ready)
+                root.scheduleReconcile();
         }
 
         target: UPower
@@ -184,7 +209,7 @@ Panel {
     Process {
         id: statusProc
 
-        command: ["razer-blade", "status"]
+        command: [root.helperPath, "status"]
         onExited: function(exitCode) {
             root.loading = false;
             if (exitCode !== 0) {
@@ -204,6 +229,31 @@ Panel {
             waitForEnd: true
         }
 
+    }
+
+    Process {
+        id: setupProc
+
+        command: ["pkexec", root.pluginDir + "/scripts/install-udev-rule"]
+        onExited: function(exitCode) {
+            root.setupError = exitCode === 0 ? "" : String(setupStderr.text || "Hardware authorization was not completed").trim();
+            setupRefresh.restart();
+        }
+
+        stderr: StdioCollector {
+            id: setupStderr
+
+            waitForEnd: true
+        }
+
+    }
+
+    Timer {
+        id: setupRefresh
+
+        interval: 250
+        repeat: false
+        onTriggered: root.refresh()
     }
 
     Process {
@@ -264,7 +314,7 @@ Panel {
         owner: root
         bar: root.bar
         open: root.opened
-        focusTarget: root.currentTab === "controls" ? keyCatcher : preferencesPane
+        focusTarget: root.needsDeviceAccess || root.currentTab === "controls" ? keyCatcher : preferencesPane
         contentWidth: panel.fittedContentWidth(Style.space(430))
         contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(680))
 
@@ -272,17 +322,23 @@ Panel {
             id: keyCatcher
 
             anchors.fill: parent
-            blocked: root.currentTab !== "controls"
+            blocked: !root.needsDeviceAccess && root.currentTab !== "controls"
             onMoveRequested: function(dx, dy) {
-                controlsPane.moveCursor(dx, dy);
+                if (!root.needsDeviceAccess)
+                    controlsPane.moveCursor(dx, dy);
             }
-            onActivateRequested: controlsPane.activateCursor()
+            onActivateRequested: {
+                if (root.needsDeviceAccess)
+                    root.authorizeDeviceAccess();
+                else
+                    controlsPane.activateCursor();
+            }
             onCloseRequested: root.close()
             onTabRequested: function(direction) {
                 root.switchPanel(direction);
             }
             onTextKey: function(text) {
-                if (text.toLowerCase() === "s")
+                if (!root.needsDeviceAccess && text.toLowerCase() === "s")
                     root.showPreferences();
 
             }
@@ -310,6 +366,7 @@ Panel {
                 }
 
                 ButtonGroup {
+                    visible: !root.needsDeviceAccess
                     options: [{
                         "value": "controls",
                         "label": "Controls"
@@ -340,11 +397,20 @@ Panel {
                     font.pixelSize: Style.font.bodySmall
                 }
 
+                DeviceAccessPane {
+                    visible: root.needsDeviceAccess
+                    width: parent.width
+                    foreground: root.barForeground
+                    background: root.bar.background
+                    busy: root.setupProc.running
+                    onAuthorizeRequested: root.authorizeDeviceAccess()
+                }
+
                 ControlsPane {
                     id: controlsPane
 
                     width: parent.width
-                    visible: root.currentTab === "controls"
+                    visible: !root.needsDeviceAccess && root.currentTab === "controls"
                     power: root.power
                     fans: root.fans
                     charge: root.charge
@@ -366,7 +432,7 @@ Panel {
                     id: preferencesPane
 
                     width: parent.width
-                    visible: root.currentTab === "preferences"
+                    visible: !root.needsDeviceAccess && root.currentTab === "preferences"
                     preferences: root.preferences
                     busy: root.busy
                     refreshOptions: root.refreshOptions

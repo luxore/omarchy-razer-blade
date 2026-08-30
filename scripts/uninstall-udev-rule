@@ -4,7 +4,7 @@ set -euo pipefail
 readonly target_rule="/etc/udev/rules.d/70-omarchy-razer-blade.rules"
 
 if (( EUID != 0 )); then
-  echo "Run this uninstaller as root (for example: sudo $0)" >&2
+  echo "Hardware access removal requires administrator authorization" >&2
   exit 1
 fi
 

@@ -114,7 +114,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_access_serializes_for_the_setup_state() {
+    fn permission_denied_serializes_as_a_device_state() {
         assert_eq!(
             serde_json::to_string(&DeviceAccess::PermissionDenied).unwrap(),
             r#""permission_denied""#

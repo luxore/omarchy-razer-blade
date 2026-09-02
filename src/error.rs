@@ -4,7 +4,7 @@ use std::path::PathBuf;
 pub enum Error {
     #[error("Razer Blade 15 (2023) HID interface was not found")]
     DeviceNotFound,
-    #[error("Razer Blade controls need device access; install the scoped udev rule")]
+    #[error("Razer Blade controls need device access; reinstall the omarchy-razer-blade package")]
     PermissionDenied,
     #[error("unable to open {path}: {source}")]
     Open {

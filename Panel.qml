@@ -15,13 +15,11 @@ Panel {
     property string statusError: ""
     property string actionError: ""
     property string automationError: ""
-    property string setupError: ""
     property string actionKind: ""
     property bool loading: false
     property bool pendingReconcile: false
     property bool initialReconcileDone: false
-    readonly property string pluginDir: Quickshell.env("HOME") + "/.config/omarchy/plugins/" + moduleName
-    readonly property string helperPath: pluginDir + "/bin/razer-blade"
+    readonly property string helperPath: "/usr/bin/omarchy-razer-blade"
     readonly property var power: Model.capability(status, "power")
     readonly property var fans: Model.capability(status, "fans")
     readonly property var charge: Model.capability(status, "battery_health")
@@ -30,10 +28,10 @@ Panel {
     readonly property var powerSource: Model.capability(status, "power_source")
     readonly property string deviceAccess: Model.deviceAccess(status)
     readonly property bool needsDeviceAccess: deviceAccess === "permission_denied"
-    readonly property string visibleError: needsDeviceAccess ? setupError : (actionError !== "" ? actionError : (automationError !== "" ? automationError : statusError))
+    readonly property string visibleError: actionError !== "" ? actionError : (automationError !== "" ? automationError : statusError)
     readonly property string powerMode: Model.powerMode(power)
     readonly property bool ready: deviceAccess === "ready"
-    readonly property bool busy: actionProc.running || setupProc.running
+    readonly property bool busy: actionProc.running
     readonly property var powerOptions: [{
         "value": "balanced",
         "label": "Balanced"
@@ -115,14 +113,6 @@ Panel {
         actionProc.running = true;
     }
 
-    function authorizeDeviceAccess() {
-        if (!needsDeviceAccess || setupProc.running)
-            return ;
-
-        setupError = "";
-        setupProc.running = true;
-    }
-
     function runSet(args) {
         runCommand(["set"].concat(args), "manual");
     }
@@ -149,13 +139,10 @@ Panel {
 
     function heroMeta() {
         if (busy)
-            return setupProc.running ? "AUTHORIZING HARDWARE" : (actionKind === "reconcile" ? "APPLYING POWER PREFERENCES" : "APPLYING");
+            return actionKind === "reconcile" ? "APPLYING POWER PREFERENCES" : "APPLYING";
 
         if (loading && !status)
             return "READING HARDWARE";
-
-        if (needsDeviceAccess)
-            return "SETUP REQUIRED";
 
         if (visibleError !== "")
             return "NEEDS ATTENTION";
@@ -177,9 +164,6 @@ Panel {
     }
 
     function tooltip() {
-        if (needsDeviceAccess)
-            return "Razer Blade setup required";
-
         if (!ready)
             return "Razer Blade controls unavailable";
 
@@ -214,7 +198,7 @@ Panel {
             root.loading = false;
             if (exitCode !== 0) {
                 root.status = null;
-                root.statusError = String(statusStderr.text || "Status failed").trim();
+                root.statusError = String(statusStderr.text || "Razer Blade runtime unavailable. Install the omarchy-razer-blade package.").trim();
             }
         }
 
@@ -229,31 +213,6 @@ Panel {
             waitForEnd: true
         }
 
-    }
-
-    Process {
-        id: setupProc
-
-        command: ["pkexec", root.pluginDir + "/scripts/install-udev-rule"]
-        onExited: function(exitCode) {
-            root.setupError = exitCode === 0 ? "" : String(setupStderr.text || "Hardware authorization was not completed").trim();
-            setupRefresh.restart();
-        }
-
-        stderr: StdioCollector {
-            id: setupStderr
-
-            waitForEnd: true
-        }
-
-    }
-
-    Timer {
-        id: setupRefresh
-
-        interval: 250
-        repeat: false
-        onTriggered: root.refresh()
     }
 
     Process {
@@ -314,7 +273,7 @@ Panel {
         owner: root
         bar: root.bar
         open: root.opened
-        focusTarget: root.needsDeviceAccess || root.currentTab === "controls" ? keyCatcher : preferencesPane
+        focusTarget: !root.ready || root.currentTab === "controls" ? keyCatcher : preferencesPane
         contentWidth: panel.fittedContentWidth(Style.space(430))
         contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(680))
 
@@ -322,15 +281,13 @@ Panel {
             id: keyCatcher
 
             anchors.fill: parent
-            blocked: !root.needsDeviceAccess && root.currentTab !== "controls"
+            blocked: root.ready && root.currentTab !== "controls"
             onMoveRequested: function(dx, dy) {
-                if (!root.needsDeviceAccess)
+                if (root.ready)
                     controlsPane.moveCursor(dx, dy);
             }
             onActivateRequested: {
-                if (root.needsDeviceAccess)
-                    root.authorizeDeviceAccess();
-                else
+                if (root.ready)
                     controlsPane.activateCursor();
             }
             onCloseRequested: root.close()
@@ -338,7 +295,7 @@ Panel {
                 root.switchPanel(direction);
             }
             onTextKey: function(text) {
-                if (!root.needsDeviceAccess && text.toLowerCase() === "s")
+                if (root.ready && text.toLowerCase() === "s")
                     root.showPreferences();
 
             }
@@ -366,7 +323,7 @@ Panel {
                 }
 
                 ButtonGroup {
-                    visible: !root.needsDeviceAccess
+                    visible: root.ready
                     options: [{
                         "value": "controls",
                         "label": "Controls"
@@ -397,20 +354,23 @@ Panel {
                     font.pixelSize: Style.font.bodySmall
                 }
 
-                DeviceAccessPane {
-                    visible: root.needsDeviceAccess
+                Text {
+                    visible: !root.ready
                     width: parent.width
-                    foreground: root.barForeground
-                    background: root.bar.background
-                    busy: root.setupProc.running
-                    onAuthorizeRequested: root.authorizeDeviceAccess()
+                    text: root.needsDeviceAccess ? "Reinstall the omarchy-razer-blade package to restore hardware access." : "The supported Razer Blade is not available."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: root.barForeground
+                    opacity: 0.72
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.bodySmall
                 }
 
                 ControlsPane {
                     id: controlsPane
 
                     width: parent.width
-                    visible: !root.needsDeviceAccess && root.currentTab === "controls"
+                    visible: root.ready && root.currentTab === "controls"
                     power: root.power
                     fans: root.fans
                     charge: root.charge
@@ -432,7 +392,7 @@ Panel {
                     id: preferencesPane
 
                     width: parent.width
-                    visible: !root.needsDeviceAccess && root.currentTab === "preferences"
+                    visible: root.ready && root.currentTab === "preferences"
                     preferences: root.preferences
                     busy: root.busy
                     refreshOptions: root.refreshOptions

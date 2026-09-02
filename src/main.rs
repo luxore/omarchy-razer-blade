@@ -7,7 +7,7 @@ use omarchy_razer_blade::status;
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
-#[command(name = "razer-blade", version, about)]
+#[command(name = "omarchy-razer-blade", version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

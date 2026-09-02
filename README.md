@@ -32,16 +32,14 @@ Other Razer laptops are not supported by this release.
 ## Install
 
 ```bash
+omarchy pkg aur add omarchy-razer-blade
 omarchy plugin add https://github.com/luxore/omarchy-razer-blade.git --enable --yes
 ```
 
-Open the Razer icon and choose **Authorize hardware access**. Omarchy presents
-one system-authentication prompt, then installs a udev rule granting the active
-local session access only to USB device `1532:029e`.
-
-The plugin includes its x86_64 helper, so users do not need Rust or a separate
-build step. Runtime controls are unprivileged, and the plugin installs no
-daemon, service, boot hook, or sudoers policy.
+The Arch package builds the runtime from the same versioned source and installs
+it with the device-specific udev rule. Pacman owns both system files. The
+Omarchy plugin remains unprivileged and installs no daemon, service, boot hook,
+Polkit policy, or sudoers rule.
 
 The matched USB device also exposes the Blade's internal keyboard interfaces.
 The udev rule therefore lets software in the active local session read and
@@ -67,18 +65,17 @@ reporting success when the firmware does not confirm the requested value.
 
 ## CLI
 
-The panel and automation use the same bundled CLI:
+The panel and automation use the same package-managed CLI:
 
 ```bash
-RAZER_BLADE="$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade/bin/razer-blade"
-"$RAZER_BLADE" status
-"$RAZER_BLADE" set power gaming
-"$RAZER_BLADE" set fan max
-"$RAZER_BLADE" set charge --threshold 80 on
-"$RAZER_BLADE" set refresh 60
-"$RAZER_BLADE" preferences display --enabled on --ac 240 --battery 60
-"$RAZER_BLADE" preferences power --enabled on --ac balanced --battery silent
-"$RAZER_BLADE" reconcile
+omarchy-razer-blade status
+omarchy-razer-blade set power gaming
+omarchy-razer-blade set fan max
+omarchy-razer-blade set charge --threshold 80 on
+omarchy-razer-blade set refresh 60
+omarchy-razer-blade preferences display --enabled on --ac 240 --battery 60
+omarchy-razer-blade preferences power --enabled on --ac balanced --battery silent
+omarchy-razer-blade reconcile
 ```
 
 The `status` command returns one JSON document containing device connectivity,
@@ -92,6 +89,7 @@ set.
 ## Update
 
 ```bash
+omarchy update
 omarchy plugin update io.github.luxore.razer-blade --yes
 ```
 
@@ -99,8 +97,8 @@ omarchy plugin update io.github.luxore.razer-blade --yes
 
 ```bash
 omarchy plugin disable io.github.luxore.razer-blade
-pkexec "$HOME/.config/omarchy/plugins/io.github.luxore.razer-blade/scripts/uninstall-udev-rule"
 omarchy plugin remove io.github.luxore.razer-blade --yes
+omarchy pkg drop omarchy-razer-blade
 ```
 
 Removal preserves automation preferences in `~/.config/omarchy-razer-blade`.
@@ -112,21 +110,21 @@ Delete that directory separately if you do not want to keep them.
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
-./scripts/build-bundled-helper
+cargo build --locked --release
 qmltestrunner -input tests
-qmllint -I /usr/share/omarchy/shell Panel.qml ControlsPane.qml DeviceAccessPane.qml PreferencesPane.qml
+qmllint -I /usr/share/omarchy/shell Panel.qml ControlsPane.qml PreferencesPane.qml
 omarchy plugin validate .
 ```
 
-`scripts/build-bundled-helper` uses the pinned Rust toolchain, strips symbols
-and build IDs, remaps local source paths, and writes `bin/razer-blade`. Review
-the source under `src/`; the bundled executable exists only to keep marketplace
-installation self-contained.
+The AUR package pins one full source commit and checksum, builds with the locked
+Cargo dependency graph, and installs `omarchy-razer-blade` plus the scoped udev
+rule through pacman. The plugin repository contains no executable artifact or
+privileged installation path.
 
 ## Support
 
 Open a [GitHub issue](https://github.com/luxore/omarchy-razer-blade/issues) with
-the output of the bundled CLI's `status` command and `lsusb -d 1532:`. Remove
+the output of `omarchy-razer-blade status` and `lsusb -d 1532:`. Remove
 anything you do not want to share before posting diagnostic output publicly.
 
 ## License and trademarks
@@ -134,7 +132,7 @@ anything you do not want to share before posting diagnostic output publicly.
 Code is GPL-2.0-only. The Razer feature-report implementation is derived from
 the GPL-2.0-only
 [`Razer-Linux/razer-laptop-control-no-dkms`](https://github.com/Razer-Linux/razer-laptop-control-no-dkms)
-project. The bundled Razer icon comes from
+project. The Razer icon comes from
 [Simple Icons](https://simpleicons.org/) under CC0 1.0.
 
 Razer and the triple-headed snake logo are trademarks of Razer Inc. This

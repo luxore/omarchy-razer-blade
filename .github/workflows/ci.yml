@@ -19,14 +19,10 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.92.0 --profile minimal --component clippy,rustfmt
 
-      - name: Verify bundled helper
-        run: |
-          test "$(bin/razer-blade --version)" = "razer-blade 0.3.0"
-          ! strings bin/razer-blade | grep -Fq '/home/'
-
       - name: Check source
         run: |
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --all-targets --all-features -- -D warnings
-          ./scripts/build-bundled-helper
+          cargo build --locked --release
+          test "$(target/release/omarchy-razer-blade --version)" = "omarchy-razer-blade 0.4.0"

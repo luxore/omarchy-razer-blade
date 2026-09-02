@@ -6,6 +6,9 @@ use omarchy_razer_blade::preferences;
 use omarchy_razer_blade::status;
 use serde::Serialize;
 
+const MAX_STDOUT_BYTES: usize = 64 * 1024;
+const MAX_STDERR_BYTES: usize = 4 * 1024;
+
 #[derive(Debug, Parser)]
 #[command(name = "omarchy-razer-blade", version, about)]
 struct Cli {
@@ -117,7 +120,7 @@ impl From<PowerModeArg> for PowerMode {
 
 fn main() {
     if let Err(error) = run(Cli::parse()) {
-        eprintln!("{error}");
+        eprintln!("{}", truncate_utf8(&error.to_string(), MAX_STDERR_BYTES));
         std::process::exit(1);
     }
 }
@@ -186,9 +189,36 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn print_json(value: &impl Serialize) -> Result<()> {
-    println!(
-        "{}",
-        serde_json::to_string(value).expect("serializing known output types cannot fail")
-    );
+    let json = serde_json::to_string(value).expect("serializing known output types cannot fail");
+    if json.len() > MAX_STDOUT_BYTES {
+        return Err(omarchy_razer_blade::error::Error::InvalidArgument(
+            "serialized output exceeds 65536 bytes".into(),
+        ));
+    }
+    println!("{json}");
     Ok(())
+}
+
+fn truncate_utf8(value: &str, maximum_bytes: usize) -> &str {
+    if value.len() <= maximum_bytes {
+        return value;
+    }
+    let mut end = maximum_bytes;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_output_is_bounded_on_a_utf8_boundary() {
+        let value = "é".repeat(MAX_STDERR_BYTES);
+        let truncated = truncate_utf8(&value, MAX_STDERR_BYTES);
+        assert_eq!(truncated.len(), MAX_STDERR_BYTES);
+        assert!(truncated.is_char_boundary(truncated.len()));
+    }
 }

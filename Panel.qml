@@ -19,7 +19,10 @@ Panel {
     property bool loading: false
     property bool pendingReconcile: false
     property bool initialReconcileDone: false
+    property bool statusTimedOut: false
+    property bool actionTimedOut: false
     readonly property string helperPath: "/usr/bin/omarchy-razer-blade"
+    readonly property int maximumHelperOutput: 65536
     readonly property var power: Model.capability(status, "power")
     readonly property var fans: Model.capability(status, "fans")
     readonly property var charge: Model.capability(status, "battery_health")
@@ -80,10 +83,16 @@ Panel {
             return ;
 
         loading = true;
+        statusTimedOut = false;
         statusProc.running = true;
     }
 
     function applyStatus(raw) {
+        if (String(raw || "").length > maximumHelperOutput) {
+            status = null;
+            statusError = "Razer Blade runtime returned oversized output";
+            return ;
+        }
         var parsed = Model.parseStatus(raw);
         if (!parsed.ok) {
             status = null;
@@ -106,6 +115,7 @@ Panel {
             return ;
         }
         actionKind = kind;
+        actionTimedOut = false;
         if (kind !== "reconcile")
             actionError = "";
 
@@ -175,6 +185,12 @@ Panel {
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
     Component.onCompleted: refresh()
+    Component.onDestruction: {
+        if (statusProc.running)
+            statusProc.signal(9);
+        if (actionProc.running)
+            actionProc.signal(9);
+    }
     onOpenedChanged: {
         if (opened)
             refresh();
@@ -194,9 +210,15 @@ Panel {
         id: statusProc
 
         command: [root.helperPath, "status"]
+        onStarted: statusDeadline.restart()
         onExited: function(exitCode) {
+            statusDeadline.stop();
+            statusKillDeadline.stop();
             root.loading = false;
-            if (exitCode !== 0) {
+            if (root.statusTimedOut) {
+                root.status = null;
+                root.statusError = "Razer Blade status timed out";
+            } else if (exitCode !== 0) {
                 root.status = null;
                 root.statusError = String(statusStderr.text || "Razer Blade runtime unavailable. Install the omarchy-razer-blade package.").trim();
             }
@@ -204,7 +226,7 @@ Panel {
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: root.applyStatus(text)
+            onStreamFinished: if (!root.statusTimedOut) root.applyStatus(text)
         }
 
         stderr: StdioCollector {
@@ -218,9 +240,12 @@ Panel {
     Process {
         id: actionProc
 
+        onStarted: actionDeadline.restart()
         onExited: function(exitCode) {
-            var failed = exitCode !== 0;
-            var message = String(actionStderr.text || "Action failed").trim();
+            actionDeadline.stop();
+            actionKillDeadline.stop();
+            var failed = exitCode !== 0 || root.actionTimedOut;
+            var message = root.actionTimedOut ? "Razer Blade action timed out" : String(actionStderr.text || "Action failed").trim();
             if (root.actionKind === "reconcile")
                 root.automationError = failed ? message : "";
             else
@@ -240,6 +265,57 @@ Panel {
             waitForEnd: true
         }
 
+        // The package helper caps each stream; drain successful JSON that this
+        // panel does not consume instead of retaining it in QProcess.
+        stdout: SplitParser {
+        }
+
+    }
+
+    Timer {
+        id: statusDeadline
+
+        interval: 4000
+        onTriggered: {
+            if (!statusProc.running)
+                return ;
+            root.statusTimedOut = true;
+            statusProc.signal(15);
+            statusKillDeadline.restart();
+        }
+    }
+
+    Timer {
+        id: statusKillDeadline
+
+        interval: 250
+        onTriggered: {
+            if (statusProc.running)
+                statusProc.signal(9);
+        }
+    }
+
+    Timer {
+        id: actionDeadline
+
+        interval: 8000
+        onTriggered: {
+            if (!actionProc.running)
+                return ;
+            root.actionTimedOut = true;
+            actionProc.signal(15);
+            actionKillDeadline.restart();
+        }
+    }
+
+    Timer {
+        id: actionKillDeadline
+
+        interval: 250
+        onTriggered: {
+            if (actionProc.running)
+                actionProc.signal(9);
+        }
     }
 
     Timer {

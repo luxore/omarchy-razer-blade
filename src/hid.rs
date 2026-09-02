@@ -1,7 +1,9 @@
 use crate::error::{Error, Result};
+use rustix::fs::{FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -396,25 +398,70 @@ impl BladeHid {
 }
 
 fn acquire_lock() -> Result<File> {
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    acquire_lock_in(runtime_dir.as_deref())
+}
+
+fn acquire_lock_in(runtime_dir: Option<&Path>) -> Result<File> {
+    let runtime_dir = runtime_dir
+        .ok_or_else(|| Error::InvalidArgument("XDG_RUNTIME_DIR is unavailable".into()))?;
+    if !runtime_dir.is_absolute() {
+        return Err(Error::InvalidArgument(
+            "XDG_RUNTIME_DIR must be an absolute path".into(),
+        ));
+    }
     let path = runtime_dir.join("omarchy-razer-blade.lock");
-    let lock = OpenOptions::new()
+    let directory = OpenOptions::new()
         .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(runtime_dir)
         .map_err(|source| Error::Open {
-            path: path.clone(),
+            path: runtime_dir.to_path_buf(),
             source,
         })?;
-    let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-    if result < 0 {
-        return Err(Error::Ioctl(std::io::Error::last_os_error()));
+    let directory_metadata = directory.metadata().map_err(|source| Error::Open {
+        path: runtime_dir.to_path_buf(),
+        source,
+    })?;
+    if !directory_metadata.is_dir()
+        || directory_metadata.uid() != current_uid()
+        || directory_metadata.mode() & 0o022 != 0
+    {
+        return Err(Error::InvalidArgument(
+            "XDG_RUNTIME_DIR must be an owner-controlled directory".into(),
+        ));
     }
+    let descriptor = rustix::fs::openat(
+        &directory,
+        "omarchy-razer-blade.lock",
+        OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|source| Error::Open {
+        path: path.clone(),
+        source: std::io::Error::from_raw_os_error(source.raw_os_error()),
+    })?;
+    let lock = File::from(descriptor);
+    let metadata = lock.metadata().map_err(|source| Error::Open {
+        path: path.clone(),
+        source,
+    })?;
+    if !metadata.is_file()
+        || metadata.uid() != current_uid()
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err(Error::InvalidArgument(
+            "hardware lock must be a single-link, owner-controlled regular file".into(),
+        ));
+    }
+    rustix::fs::flock(&lock, FlockOperation::LockExclusive)
+        .map_err(|source| Error::Ioctl(std::io::Error::from_raw_os_error(source.raw_os_error())))?;
     Ok(lock)
+}
+
+fn current_uid() -> u32 {
+    unsafe { libc::geteuid() }
 }
 
 fn matching_hidraw_names(sys_root: &Path) -> Result<Vec<String>> {
@@ -512,5 +559,25 @@ mod tests {
             BladeHid::discover_in(sys.path(), dev.path()),
             Err(Error::PermissionDenied)
         ));
+    }
+
+    #[test]
+    fn hardware_lock_requires_a_private_runtime_directory() {
+        assert!(acquire_lock_in(None).is_err());
+
+        let directory = tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(acquire_lock_in(Some(directory.path())).is_err());
+    }
+
+    #[test]
+    fn hardware_lock_rejects_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().unwrap();
+        let target = directory.path().join("target");
+        fs::write(&target, []).unwrap();
+        symlink(&target, directory.path().join("omarchy-razer-blade.lock")).unwrap();
+        assert!(acquire_lock_in(Some(directory.path())).is_err());
     }
 }

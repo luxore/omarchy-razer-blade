@@ -1,11 +1,17 @@
 use crate::display::{self, DisplayState};
 use crate::error::{Error, Result};
 use crate::hid::{BladeHid, PowerMode, PowerState};
+use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::rand::GetRandomFlags;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const SCHEMA_VERSION: u8 = 1;
+const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,28 +185,69 @@ pub fn reconcile() -> Result<ReconcileResult> {
 
 fn preferences_path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(path)
-            .join("omarchy-razer-blade")
-            .join("preferences.json"));
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(Error::InvalidArgument(
+                "XDG_CONFIG_HOME must be an absolute path".into(),
+            ));
+        }
+        return Ok(path.join("omarchy-razer-blade").join("preferences.json"));
     }
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| {
-            home.join(".config")
+            if !home.is_absolute() {
+                return Err(Error::InvalidArgument(
+                    "HOME must be an absolute path".into(),
+                ));
+            }
+            Ok(home
+                .join(".config")
                 .join("omarchy-razer-blade")
-                .join("preferences.json")
+                .join("preferences.json"))
         })
+        .transpose()?
         .ok_or_else(|| Error::InvalidArgument("HOME and XDG_CONFIG_HOME are unavailable".into()))
 }
 
 fn load_from(path: &Path) -> Result<Preferences> {
-    if !path.exists() {
-        return Ok(Preferences::default());
+    let (directory, name) = match open_parent(path, false) {
+        Ok(parent) => parent,
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Preferences::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let descriptor = match rustix::fs::openat(
+        &directory,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    ) {
+        Ok(descriptor) => descriptor,
+        Err(rustix::io::Errno::NOENT) => return Ok(Preferences::default()),
+        Err(source) => {
+            return Err(Error::Read {
+                path: path.to_path_buf(),
+                source: io_error(source),
+            });
+        }
+    };
+    let mut file = File::from(descriptor);
+    validate_regular_file(path, &file, MAX_PREFERENCES_BYTES)?;
+    let mut bytes = Vec::with_capacity(MAX_PREFERENCES_BYTES.min(4096));
+    Read::by_ref(&mut file)
+        .take((MAX_PREFERENCES_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|source| Error::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > MAX_PREFERENCES_BYTES {
+        return Err(Error::InvalidArgument(format!(
+            "preferences file exceeds {MAX_PREFERENCES_BYTES} bytes"
+        )));
     }
-    let bytes = fs::read(path).map_err(|source| Error::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
     let preferences: Preferences =
         serde_json::from_slice(&bytes).map_err(|source| Error::Json {
             program: path.display().to_string(),
@@ -212,23 +259,159 @@ fn load_from(path: &Path) -> Result<Preferences> {
 
 fn save_to(path: &Path, preferences: &Preferences) -> Result<()> {
     preferences.validate()?;
+    let bytes = serde_json::to_vec_pretty(preferences).expect("known preferences serialize");
+    if bytes.len() > MAX_PREFERENCES_BYTES {
+        return Err(Error::InvalidArgument(format!(
+            "preferences document exceeds {MAX_PREFERENCES_BYTES} bytes"
+        )));
+    }
+    let (directory, name) = open_parent(path, true)?;
+    validate_existing_target(path, &directory, name)?;
+    let (temporary_name, mut temporary) = create_temporary(&directory, name)?;
+    let result = (|| {
+        temporary.write_all(&bytes).map_err(|source| Error::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        temporary.sync_all().map_err(|source| Error::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        rustix::fs::renameat(&directory, temporary_name.as_str(), &directory, name).map_err(
+            |source| Error::Write {
+                path: path.to_path_buf(),
+                source: io_error(source),
+            },
+        )?;
+        directory.sync_all().map_err(|source| Error::Write {
+            path: path.to_path_buf(),
+            source,
+        })
+    })();
+    if result.is_err() {
+        let _ = rustix::fs::unlinkat(&directory, temporary_name.as_str(), AtFlags::empty());
+    }
+    result
+}
+
+fn open_parent(path: &Path, create: bool) -> Result<(File, &OsStr)> {
     let parent = path.parent().ok_or_else(|| {
         Error::InvalidArgument("preferences path does not have a parent directory".into())
     })?;
-    fs::create_dir_all(parent).map_err(|source| Error::Write {
+    let name = path.file_name().ok_or_else(|| {
+        Error::InvalidArgument("preferences path does not have a file name".into())
+    })?;
+    if create {
+        fs::create_dir_all(parent).map_err(|source| Error::Write {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(parent)
+        .map_err(|source| Error::Read {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    let metadata = directory.metadata().map_err(|source| Error::Read {
         path: parent.to_path_buf(),
         source,
     })?;
-    let temporary = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(preferences).expect("known preferences serialize");
-    fs::write(&temporary, bytes).map_err(|source| Error::Write {
-        path: temporary.clone(),
-        source,
-    })?;
-    fs::rename(&temporary, path).map_err(|source| Error::Write {
+    if !metadata.is_dir() || metadata.uid() != current_uid() || metadata.mode() & 0o022 != 0 {
+        return Err(Error::InvalidArgument(format!(
+            "preferences directory {} must be an owner-controlled directory",
+            parent.display()
+        )));
+    }
+    Ok((directory, name))
+}
+
+fn validate_existing_target(path: &Path, directory: &File, name: &OsStr) -> Result<()> {
+    match rustix::fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    ) {
+        Ok(descriptor) => {
+            validate_regular_file(path, &File::from(descriptor), MAX_PREFERENCES_BYTES)
+        }
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(source) => Err(Error::Write {
+            path: path.to_path_buf(),
+            source: io_error(source),
+        }),
+    }
+}
+
+fn validate_regular_file(path: &Path, file: &File, maximum_size: usize) -> Result<()> {
+    let metadata = file.metadata().map_err(|source| Error::Read {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    if !metadata.is_file()
+        || metadata.uid() != current_uid()
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err(Error::InvalidArgument(format!(
+            "{} must be a single-link, owner-controlled regular file",
+            path.display()
+        )));
+    }
+    if metadata.len() > maximum_size as u64 {
+        return Err(Error::InvalidArgument(format!(
+            "{} exceeds {maximum_size} bytes",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn create_temporary(directory: &File, target: &OsStr) -> Result<(String, File)> {
+    let target = target.to_string_lossy();
+    for _ in 0..8 {
+        let mut random = [0_u8; 16];
+        rustix::rand::getrandom(&mut random, GetRandomFlags::empty()).map_err(|source| {
+            Error::Write {
+                path: PathBuf::from(&*target),
+                source: io_error(source),
+            }
+        })?;
+        let suffix = random
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let name = format!(".{target}.{suffix}.tmp");
+        match rustix::fs::openat(
+            directory,
+            name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Ok(descriptor) => return Ok((name, File::from(descriptor))),
+            Err(rustix::io::Errno::EXIST) => continue,
+            Err(source) => {
+                return Err(Error::Write {
+                    path: PathBuf::from(&*target),
+                    source: io_error(source),
+                });
+            }
+        }
+    }
+    Err(Error::InvalidArgument(
+        "unable to allocate a unique preferences temporary file".into(),
+    ))
+}
+
+fn current_uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+fn io_error(source: rustix::io::Errno) -> std::io::Error {
+    std::io::Error::from_raw_os_error(source.raw_os_error())
 }
 
 fn power_source_from(root: &Path) -> Result<PowerSource> {
@@ -282,6 +465,7 @@ fn validate_refresh_targets(ac: u32, battery: u32, available: &[u32]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use tempfile::tempdir;
 
     #[test]
@@ -305,6 +489,10 @@ mod tests {
         preferences.display.enabled = true;
         save_to(&path, &preferences).unwrap();
         assert_eq!(load_from(&path).unwrap(), preferences);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
@@ -331,6 +519,32 @@ mod tests {
         let path = directory.path().join("preferences.json");
         fs::write(&path, r#"{"schema_version":99}"#).unwrap();
         assert!(load_from(&path).is_err());
+    }
+
+    #[test]
+    fn missing_preferences_directory_uses_defaults() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("missing/preferences.json");
+        assert_eq!(load_from(&path).unwrap(), Preferences::default());
+    }
+
+    #[test]
+    fn preferences_reject_symlinks_hardlinks_and_oversized_files() {
+        let directory = tempdir().unwrap();
+        let source = directory.path().join("source.json");
+        fs::write(&source, b"{}").unwrap();
+
+        let symlink_path = directory.path().join("symlink.json");
+        symlink(&source, &symlink_path).unwrap();
+        assert!(load_from(&symlink_path).is_err());
+
+        let hardlink_path = directory.path().join("hardlink.json");
+        fs::hard_link(&source, &hardlink_path).unwrap();
+        assert!(load_from(&hardlink_path).is_err());
+
+        let oversized_path = directory.path().join("oversized.json");
+        fs::write(&oversized_path, vec![b' '; MAX_PREFERENCES_BYTES + 1]).unwrap();
+        assert!(load_from(&oversized_path).is_err());
     }
 
     #[test]

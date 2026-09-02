@@ -86,6 +86,19 @@ Preferences live in `$XDG_CONFIG_HOME/omarchy-razer-blade/preferences.json`, or
 `~/.config/omarchy-razer-blade/preferences.json` when `XDG_CONFIG_HOME` is not
 set.
 
+## Security boundaries
+
+The runtime opens preferences relative to an already-verified, owner-controlled
+directory. It rejects symlinks, hard links, non-regular files, writable-by-other
+files, and documents larger than 16 KiB. Updates use a random, exclusively
+created temporary file and an atomic rename within that same directory.
+
+Hardware commands serialize through a no-follow lock in the owner's
+`XDG_RUNTIME_DIR`; there is no shared `/tmp` fallback. Display commands call the
+fixed `/usr/bin/hyprctl` path with a two-second deadline and a 64 KiB cap on each
+output stream. The panel applies its own deadline to every runtime call,
+terminates a stalled helper, and escalates to `SIGKILL` if it does not exit.
+
 ## Update
 
 ```bash

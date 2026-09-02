@@ -1,8 +1,12 @@
 use crate::error::{Error, Result};
+use crate::process;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
+
+const HYPRCTL: &str = "/usr/bin/hyprctl";
+const HYPRCTL_TIMEOUT: Duration = Duration::from_secs(2);
+const HYPRCTL_OUTPUT_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,41 +103,20 @@ pub fn set_internal_refresh(refresh_hz: u32) -> Result<DisplayState> {
 }
 
 fn monitors() -> Result<Vec<HyprMonitor>> {
-    let output = Command::new("hyprctl")
-        .args(["monitors", "-j"])
-        .output()
-        .map_err(|source| Error::Command {
-            program: "hyprctl".into(),
-            message: source.to_string(),
-        })?;
-    if !output.status.success() {
-        return Err(Error::Command {
-            program: "hyprctl".into(),
-            message: String::from_utf8_lossy(&output.stderr).trim().into(),
-        });
-    }
+    let output = process::run_bounded(
+        HYPRCTL,
+        &["monitors", "-j"],
+        HYPRCTL_TIMEOUT,
+        HYPRCTL_OUTPUT_LIMIT,
+    )?;
     serde_json::from_slice(&output.stdout).map_err(|source| Error::Json {
-        program: "hyprctl".into(),
+        program: HYPRCTL.into(),
         source,
     })
 }
 
 fn run_hyprctl(args: &[&str]) -> Result<()> {
-    let output = Command::new("hyprctl")
-        .args(args)
-        .output()
-        .map_err(|source| Error::Command {
-            program: "hyprctl".into(),
-            message: source.to_string(),
-        })?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(Error::Command {
-            program: "hyprctl".into(),
-            message: String::from_utf8_lossy(&output.stderr).trim().into(),
-        })
-    }
+    process::run_bounded(HYPRCTL, args, HYPRCTL_TIMEOUT, HYPRCTL_OUTPUT_LIMIT).map(|_| ())
 }
 
 fn to_state(monitor: &HyprMonitor) -> DisplayState {

@@ -32,7 +32,7 @@ Other Razer laptops are not supported by this release.
 ## Install
 
 ```bash
-omarchy pkg aur add omarchy-razer-blade
+omarchy pkg add omarchy-razer-blade
 omarchy plugin add https://github.com/luxore/omarchy-razer-blade.git --enable --yes
 ```
 
@@ -116,7 +116,7 @@ qmllint -I /usr/share/omarchy/shell Panel.qml ControlsPane.qml PreferencesPane.q
 omarchy plugin validate .
 ```
 
-The AUR package pins one full source commit and checksum, builds with the locked
+The Omarchy package pins one full source commit and checksum, builds with the locked
 Cargo dependency graph, and installs `omarchy-razer-blade` plus the scoped udev
 rule through pacman. The plugin repository contains no executable artifact or
 privileged installation path.

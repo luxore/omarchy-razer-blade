@@ -120,7 +120,10 @@ impl From<PowerModeArg> for PowerMode {
 
 fn main() {
     if let Err(error) = run(Cli::parse()) {
-        eprintln!("{}", truncate_utf8(&error.to_string(), MAX_STDERR_BYTES));
+        eprintln!(
+            "{}",
+            truncate_utf8(&error.to_string(), MAX_STDERR_BYTES - 1)
+        );
         std::process::exit(1);
     }
 }
@@ -190,7 +193,7 @@ fn run(cli: Cli) -> Result<()> {
 
 fn print_json(value: &impl Serialize) -> Result<()> {
     let json = serde_json::to_string(value).expect("serializing known output types cannot fail");
-    if json.len() > MAX_STDOUT_BYTES {
+    if json.len() + 1 > MAX_STDOUT_BYTES {
         return Err(omarchy_razer_blade::error::Error::InvalidArgument(
             "serialized output exceeds 65536 bytes".into(),
         ));
@@ -217,8 +220,8 @@ mod tests {
     #[test]
     fn error_output_is_bounded_on_a_utf8_boundary() {
         let value = "é".repeat(MAX_STDERR_BYTES);
-        let truncated = truncate_utf8(&value, MAX_STDERR_BYTES);
-        assert_eq!(truncated.len(), MAX_STDERR_BYTES);
+        let truncated = truncate_utf8(&value, MAX_STDERR_BYTES - 1);
+        assert!(truncated.len() < MAX_STDERR_BYTES);
         assert!(truncated.is_char_boundary(truncated.len()));
     }
 }

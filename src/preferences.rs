@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_PREFERENCES_BYTES: usize = 16 * 1024;
+const CHARGE_GAUGE_TOLERANCE_PERCENT: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +48,7 @@ pub struct Applied<T: Serialize> {
 #[derive(Debug, Serialize)]
 pub struct ReconcileResult {
     pub power_source: PowerSource,
+    pub charge: Applied<crate::hid::BatteryHealth>,
     pub display: Applied<DisplayState>,
     pub power: Applied<PowerState>,
 }
@@ -131,9 +133,22 @@ pub fn reconcile() -> Result<ReconcileResult> {
     let preferences = load()?;
     let source = power_source()?;
 
+    let device = BladeHid::discover()?;
+    let current_charge = device.battery_health()?;
+    let refresh_charge = should_refresh_charge(source, current_charge, battery_capacity_percent());
+    let charge_value = if refresh_charge {
+        device.refresh_battery_health()?
+    } else {
+        current_charge
+    };
+    let charge = Applied {
+        enabled: charge_value.enabled,
+        changed: Some(refresh_charge),
+        value: Some(charge_value),
+    };
+
     let power = if preferences.power.enabled {
         let target = preferences.power_target(source);
-        let device = BladeHid::discover()?;
         let current = device.power_state()?;
         let changed = current.cpu != target || current.gpu != target;
         let value = if changed {
@@ -178,9 +193,39 @@ pub fn reconcile() -> Result<ReconcileResult> {
 
     Ok(ReconcileResult {
         power_source: source,
+        charge,
         display,
         power,
     })
+}
+
+fn battery_capacity_percent() -> Option<u8> {
+    let entries = fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("BAT") {
+            continue;
+        }
+        let Ok(value) = fs::read_to_string(entry.path().join("capacity")) else {
+            continue;
+        };
+        if let Ok(capacity) = value.trim().parse::<u8>() {
+            return Some(capacity);
+        }
+    }
+    None
+}
+
+fn should_refresh_charge(
+    source: PowerSource,
+    charge: crate::hid::BatteryHealth,
+    capacity: Option<u8>,
+) -> bool {
+    source == PowerSource::Ac
+        && charge.enabled
+        && capacity.is_some_and(|value| {
+            value.saturating_add(CHARGE_GAUGE_TOLERANCE_PERCENT) < charge.threshold
+        })
 }
 
 fn preferences_path() -> Result<PathBuf> {
@@ -511,6 +556,31 @@ mod tests {
             power_source_from(directory.path()).unwrap(),
             PowerSource::Ac
         );
+    }
+
+    #[test]
+    fn charge_refresh_only_repairs_an_enabled_limit_below_capacity_target() {
+        let charge = crate::hid::BatteryHealth {
+            enabled: true,
+            threshold: 80,
+        };
+        assert!(should_refresh_charge(PowerSource::Ac, charge, Some(76)));
+        assert!(!should_refresh_charge(PowerSource::Ac, charge, Some(79)));
+        assert!(!should_refresh_charge(PowerSource::Ac, charge, Some(80)));
+        assert!(!should_refresh_charge(
+            PowerSource::Battery,
+            charge,
+            Some(76)
+        ));
+        assert!(!should_refresh_charge(
+            PowerSource::Ac,
+            crate::hid::BatteryHealth {
+                enabled: false,
+                threshold: 80,
+            },
+            Some(76),
+        ));
+        assert!(!should_refresh_charge(PowerSource::Ac, charge, None));
     }
 
     #[test]

@@ -200,7 +200,7 @@ impl BladeHid {
     pub fn set_battery_health(&self, enabled: bool, threshold: u8) -> Result<BatteryHealth> {
         validate_threshold(threshold)?;
         let raw = threshold | if enabled { 0x80 } else { 0 };
-        self.transact(Report::new(0x07, 0x12, &[raw])?)?;
+        self.write_battery_health(raw)?;
         let actual = self.battery_health()?;
         if actual.enabled != enabled || actual.threshold != threshold {
             return Err(Error::Readback {
@@ -209,6 +209,37 @@ impl BladeHid {
             });
         }
         Ok(actual)
+    }
+
+    /// Re-arm an enabled charge limit after the firmware gets stuck in its
+    /// plugged-in, not-charging state below the configured limit.
+    pub fn refresh_battery_health(&self) -> Result<BatteryHealth> {
+        let current = self.battery_health()?;
+        if !current.enabled {
+            return Ok(current);
+        }
+
+        self.write_battery_health(current.threshold)?;
+        if let Err(error) = self.write_battery_health(current.threshold | 0x80) {
+            let _ = self.write_battery_health(current.threshold | 0x80);
+            return Err(error);
+        }
+        let actual = self.battery_health()?;
+        if actual != current {
+            return Err(Error::Readback {
+                expected: format!(
+                    "enabled={}, threshold={}",
+                    current.enabled, current.threshold
+                ),
+                actual: format!("enabled={}, threshold={}", actual.enabled, actual.threshold),
+            });
+        }
+        Ok(actual)
+    }
+
+    fn write_battery_health(&self, raw: u8) -> Result<()> {
+        self.transact(Report::new(0x07, 0x12, &[raw])?)?;
+        Ok(())
     }
 
     pub fn power_state(&self) -> Result<PowerState> {

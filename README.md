@@ -58,7 +58,11 @@ narrowed here to one Razer product ID.
 
 Automation is off by default. When enabled, the loaded panel reconciles the
 selected settings at shell startup and whenever UPower reports a power-source
-change. It does not run a separate background process.
+change. On AC, that reconciliation also re-arms an enabled Battery Health
+Optimizer when the live battery percentage is more than one point below its
+configured limit; this works around a Blade firmware latch that can report
+`Not charging` below the limit while tolerating the battery gauge's one-point
+rounding difference. It does not run a separate background process.
 
 Every hardware mutation is read back immediately. A command fails instead of
 reporting success when the firmware does not confirm the requested value.

@@ -1,6 +1,6 @@
 [package]
 name = "omarchy-razer-blade"
-version = "0.4.0"
+version = "0.4.2"
 edition = "2024"
 license = "GPL-2.0-only"
 description = "Capability-driven Razer Blade controls for the Omarchy shell"

@@ -58,7 +58,11 @@ narrowed here to one Razer product ID.
 
 Automation is off by default. When enabled, the loaded panel reconciles the
 selected settings at shell startup and whenever UPower reports a power-source
-change. It does not run a separate background process.
+change. External power detection includes USB-C/PD supplies as well as the
+barrel adapter, so an offline barrel adapter does not select battery settings
+while USB-C power is connected. Peripheral supplies are ignored, and unreadable
+or invalid supply state is reported instead of silently selecting battery mode.
+It does not run a separate background process.
 
 Every hardware mutation is read back immediately. A command fails instead of
 reporting success when the firmware does not confirm the requested value.

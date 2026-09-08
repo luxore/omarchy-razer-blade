@@ -419,30 +419,54 @@ fn power_source_from(root: &Path) -> Result<PowerSource> {
         path: root.to_path_buf(),
         source,
     })?;
-    let mut found_mains = false;
-    for entry in entries.flatten() {
+    let mut found_supply = false;
+    let mut source_error = None;
+    for entry in entries {
+        let entry = entry.map_err(|source| Error::Read {
+            path: root.to_path_buf(),
+            source,
+        })?;
         let path = entry.path();
         let Ok(kind) = fs::read_to_string(path.join("type")) else {
             continue;
         };
-        if kind.trim() != "Mains" {
+        // USB-C/PD adapters may have their own supply alongside an offline AC0.
+        let kind = kind.trim();
+        if kind != "Mains" && kind != "USB" && !kind.starts_with("USB_") {
             continue;
         }
-        found_mains = true;
+        // A peripheral's supply must not select this laptop's AC profile.
+        if fs::read_to_string(path.join("scope")).is_ok_and(|scope| scope.trim() == "Device") {
+            continue;
+        }
+        found_supply = true;
         let online_path = path.join("online");
-        let online = fs::read_to_string(&online_path).map_err(|source| Error::Read {
-            path: online_path,
-            source,
-        })?;
-        if online.trim() == "1" {
-            return Ok(PowerSource::Ac);
+        match fs::read_to_string(&online_path) {
+            Ok(online) => match online.trim() {
+                // The kernel also uses 2 for an online programmable supply.
+                "1" | "2" => return Ok(PowerSource::Ac),
+                "0" => (),
+                _ => {
+                    source_error = Some(Error::InvalidArgument(
+                        "invalid external power supply online state".into(),
+                    ));
+                }
+            },
+            Err(source) => {
+                source_error = Some(Error::Read {
+                    path: online_path,
+                    source,
+                });
+            }
         }
     }
-    if found_mains {
+    if let Some(error) = source_error {
+        Err(error)
+    } else if found_supply {
         Ok(PowerSource::Battery)
     } else {
         Err(Error::InvalidArgument(
-            "no mains power supply was found in sysfs".into(),
+            "no external power supply was found in sysfs".into(),
         ))
     }
 }
@@ -506,6 +530,57 @@ mod tests {
             power_source_from(directory.path()).unwrap(),
             PowerSource::Battery
         );
+        fs::write(ac.join("online"), "1\n").unwrap();
+        assert_eq!(
+            power_source_from(directory.path()).unwrap(),
+            PowerSource::Ac
+        );
+    }
+
+    #[test]
+    fn usb_power_overrides_offline_mains_and_ignores_peripherals() {
+        let directory = tempdir().unwrap();
+        let ac = directory.path().join("AC0");
+        let usb = directory.path().join("ucsi-source");
+        fs::create_dir(&ac).unwrap();
+        fs::create_dir(&usb).unwrap();
+        fs::write(ac.join("type"), "Mains\n").unwrap();
+        fs::write(ac.join("online"), "0\n").unwrap();
+        for kind in ["USB", "USB_C", "USB_PD", "USB_PD_DRP"] {
+            fs::write(usb.join("type"), kind).unwrap();
+            for online in ["1", "2"] {
+                fs::write(usb.join("online"), online).unwrap();
+                assert_eq!(
+                    power_source_from(directory.path()).unwrap(),
+                    PowerSource::Ac
+                );
+            }
+        }
+        fs::write(usb.join("scope"), "Device\n").unwrap();
+        assert_eq!(
+            power_source_from(directory.path()).unwrap(),
+            PowerSource::Battery
+        );
+        fs::write(usb.join("scope"), "System\n").unwrap();
+        fs::write(usb.join("online"), "0\n").unwrap();
+        assert_eq!(
+            power_source_from(directory.path()).unwrap(),
+            PowerSource::Battery
+        );
+    }
+
+    #[test]
+    fn unknown_supply_state_never_silently_selects_battery() {
+        let directory = tempdir().unwrap();
+        let usb = directory.path().join("USB0");
+        fs::create_dir(&usb).unwrap();
+        fs::write(usb.join("type"), "USB_PD\n").unwrap();
+        assert!(power_source_from(directory.path()).is_err());
+        fs::write(usb.join("online"), "invalid\n").unwrap();
+        assert!(power_source_from(directory.path()).is_err());
+        let ac = directory.path().join("AC0");
+        fs::create_dir(&ac).unwrap();
+        fs::write(ac.join("type"), "Mains\n").unwrap();
         fs::write(ac.join("online"), "1\n").unwrap();
         assert_eq!(
             power_source_from(directory.path()).unwrap(),

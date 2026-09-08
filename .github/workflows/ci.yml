@@ -25,4 +25,5 @@ jobs:
           cargo test --locked
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo build --locked --release
-          test "$(target/release/omarchy-razer-blade --version)" = "omarchy-razer-blade 0.4.0"
+          version=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+          test "$(target/release/omarchy-razer-blade --version)" = "omarchy-razer-blade $version"

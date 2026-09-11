@@ -24,6 +24,8 @@ TestCase {
         return [
             {tag: "stalled at 74", ac: true, enabled: true, present: true, state: 5, percentage: 0.74, expected: true},
             {tag: "already charging", ac: true, enabled: true, present: true, state: 1, percentage: 0.74, expected: false},
+            {tag: "draining on AC", ac: true, enabled: true, present: true, state: 2, percentage: 0.74, expected: true},
+            {tag: "draining on battery", ac: false, enabled: true, present: true, state: 2, percentage: 0.74, expected: false},
             {tag: "on battery", ac: false, enabled: true, present: true, state: 5, percentage: 0.74, expected: false},
             {tag: "limiter off", ac: true, enabled: false, present: true, state: 5, percentage: 0.74, expected: false},
             {tag: "gauge tolerance", ac: true, enabled: true, present: true, state: 5, percentage: 0.79, expected: false},
@@ -37,6 +39,6 @@ TestCase {
     function test_charge_recovery(data) {
         var charge = {enabled: data.enabled, threshold: 80};
         var battery = {isPresent: data.present, state: data.state, percentage: data.percentage};
-        compare(Model.shouldRecoverCharge(!data.ac, charge, battery, 5), data.expected);
+        compare(Model.shouldRecoverCharge(!data.ac, charge, battery, 5, 2), data.expected);
     }
 }

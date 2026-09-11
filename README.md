@@ -66,7 +66,7 @@ or invalid supply state is reported instead of silently selecting battery mode.
 Independently of those optional preferences, the loaded panel checks
 UPower for an enabled Battery Health Optimizer stuck below its limit on AC,
 even while the panel is closed. Recovery runs at most once per minute and only
-when the battery reports `Not charging` more than one percentage point below
+when the battery reports `Not charging` or `Discharging` more than one point below
 the limit. A charging battery is left alone; the one-point tolerance accounts
 for gauge rounding.
 

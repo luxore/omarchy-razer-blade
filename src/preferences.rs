@@ -242,7 +242,7 @@ fn should_refresh_charge(
     source == PowerSource::Ac
         && charge.enabled
         && battery.is_some_and(|value| {
-            value.status == "Not charging"
+            matches!(value.status.as_str(), "Not charging" | "Discharging")
                 && value
                     .capacity
                     .saturating_add(CHARGE_GAUGE_TOLERANCE_PERCENT)
@@ -665,7 +665,21 @@ mod tests {
                 Some(&battery)
             ));
         }
-        for status in ["Charging", "Discharging", "Full", "Unknown"] {
+        let draining = BatteryReading {
+            capacity: 74,
+            status: "Discharging".into(),
+        };
+        assert!(should_refresh_charge(
+            PowerSource::Ac,
+            charge,
+            Some(&draining)
+        ));
+        assert!(!should_refresh_charge(
+            PowerSource::Battery,
+            charge,
+            Some(&draining)
+        ));
+        for status in ["Charging", "Full", "Unknown"] {
             let battery = BatteryReading {
                 capacity: 74,
                 status: status.into(),

@@ -58,11 +58,18 @@ narrowed here to one Razer product ID.
 
 Automation is off by default. When enabled, the loaded panel reconciles the
 selected settings at shell startup and whenever UPower reports a power-source
-change. On AC, that reconciliation also re-arms an enabled Battery Health
-Optimizer when the live battery percentage is more than one point below its
-configured limit; this works around a Blade firmware latch that can report
-`Not charging` below the limit while tolerating the battery gauge's one-point
-rounding difference. It does not run a separate background process.
+change. Independently of those optional preferences, the loaded panel checks
+UPower for an enabled Battery Health Optimizer stuck below its limit on AC,
+even while the panel is closed. Recovery runs at most once per minute and only
+when the battery reports `Not charging` more than one percentage point below
+the limit. A charging battery is left alone; the one-point tolerance accounts
+for gauge rounding.
+
+Recovery disables the limiter for two seconds so the firmware charging loop
+can observe the change, then restores and reads back the original limit. It
+also checks that the battery actually resumes charging or reaches the limit;
+unchanged firmware settings alone do not count as recovery. The plugin runs no
+separate background process.
 
 Every hardware mutation is read back immediately. A command fails instead of
 reporting success when the firmware does not confirm the requested value.

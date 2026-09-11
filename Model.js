@@ -45,3 +45,9 @@ function powerMode(power) {
   var gpu = String(power.gpu || "")
   return cpu === gpu ? cpu : "mixed"
 }
+
+function shouldRecoverCharge(onBattery, charge, battery, pendingChargeState) {
+  return !onBattery && !!charge && charge.enabled && !!battery && battery.isPresent
+    && battery.state === pendingChargeState && isFinite(battery.percentage)
+    && battery.percentage >= 0 && battery.percentage * 100 + 1 < charge.threshold
+}

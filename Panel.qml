@@ -34,6 +34,7 @@ Panel {
     readonly property string visibleError: actionError !== "" ? actionError : (automationError !== "" ? automationError : statusError)
     readonly property string powerMode: Model.powerMode(power)
     readonly property bool ready: deviceAccess === "ready"
+    readonly property bool chargeRecoveryNeeded: ready && Model.shouldRecoverCharge(UPower.onBattery, charge, UPower.displayDevice, UPowerDeviceState.PendingCharge)
     readonly property bool busy: actionProc.running
     readonly property var powerOptions: [{
         "value": "balanced",
@@ -323,6 +324,18 @@ Panel {
         running: root.opened
         repeat: true
         onTriggered: root.refresh()
+    }
+
+    // UPower also reports charge drift while AC stays connected. Reconcile a
+    // stalled battery even with the panel closed, at most once per minute.
+    Timer {
+        interval: 60000
+        running: root.chargeRecoveryNeeded
+        repeat: true
+        onTriggered: {
+            if (!root.busy)
+                root.scheduleReconcile();
+        }
     }
 
     BarIconButton {

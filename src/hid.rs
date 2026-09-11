@@ -220,6 +220,9 @@ impl BladeHid {
         }
 
         self.write_battery_health(current.threshold)?;
+        // The EC acknowledges the setting before its charging loop observes it.
+        // An immediate off/on pair leaves the stopped-charging latch intact.
+        thread::sleep(Duration::from_secs(2));
         if let Err(error) = self.write_battery_health(current.threshold | 0x80) {
             let _ = self.write_battery_health(current.threshold | 0x80);
             return Err(error);

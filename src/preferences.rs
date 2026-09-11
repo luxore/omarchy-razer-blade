@@ -135,9 +135,11 @@ pub fn reconcile() -> Result<ReconcileResult> {
 
     let device = BladeHid::discover()?;
     let current_charge = device.battery_health()?;
-    let refresh_charge = should_refresh_charge(source, current_charge, battery_capacity_percent());
+    let refresh_charge = should_refresh_charge(source, current_charge, battery_reading().as_ref());
     let charge_value = if refresh_charge {
-        device.refresh_battery_health()?
+        let restored = device.refresh_battery_health()?;
+        verify_charge_recovery(restored.threshold)?;
+        restored
     } else {
         current_charge
     };
@@ -199,8 +201,18 @@ pub fn reconcile() -> Result<ReconcileResult> {
     })
 }
 
-fn battery_capacity_percent() -> Option<u8> {
-    let entries = fs::read_dir("/sys/class/power_supply").ok()?;
+#[derive(Debug)]
+struct BatteryReading {
+    capacity: u8,
+    status: String,
+}
+
+fn battery_reading() -> Option<BatteryReading> {
+    battery_reading_from(Path::new("/sys/class/power_supply"))
+}
+
+fn battery_reading_from(root: &Path) -> Option<BatteryReading> {
+    let entries = fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with("BAT") {
@@ -209,8 +221,14 @@ fn battery_capacity_percent() -> Option<u8> {
         let Ok(value) = fs::read_to_string(entry.path().join("capacity")) else {
             continue;
         };
-        if let Ok(capacity) = value.trim().parse::<u8>() {
-            return Some(capacity);
+        let Ok(status) = fs::read_to_string(entry.path().join("status")) else {
+            continue;
+        };
+        if let Ok(capacity @ 0..=100) = value.trim().parse::<u8>() {
+            return Some(BatteryReading {
+                capacity,
+                status: status.trim().to_owned(),
+            });
         }
     }
     None
@@ -219,13 +237,52 @@ fn battery_capacity_percent() -> Option<u8> {
 fn should_refresh_charge(
     source: PowerSource,
     charge: crate::hid::BatteryHealth,
-    capacity: Option<u8>,
+    battery: Option<&BatteryReading>,
 ) -> bool {
     source == PowerSource::Ac
         && charge.enabled
-        && capacity.is_some_and(|value| {
-            value.saturating_add(CHARGE_GAUGE_TOLERANCE_PERCENT) < charge.threshold
+        && battery.is_some_and(|value| {
+            value.status == "Not charging"
+                && value
+                    .capacity
+                    .saturating_add(CHARGE_GAUGE_TOLERANCE_PERCENT)
+                    < charge.threshold
         })
+}
+
+fn charge_recovered(battery: &BatteryReading, threshold: u8) -> bool {
+    battery.status == "Charging"
+        || battery
+            .capacity
+            .saturating_add(CHARGE_GAUGE_TOLERANCE_PERCENT)
+            >= threshold
+}
+
+fn verify_charge_recovery(threshold: u8) -> Result<()> {
+    // ACPI battery readings can lag the EC. Check the real charging state only
+    // after restoring the limiter, and bound the wait inside the panel deadline.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let battery = battery_reading();
+        if battery
+            .as_ref()
+            .is_some_and(|value| charge_recovered(value, threshold))
+        {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Error::Readback {
+                expected: format!(
+                    "battery charging toward {threshold}% after restoring charge limit"
+                ),
+                actual: battery.map_or_else(
+                    || "battery reading unavailable".into(),
+                    |value| format!("{} at {}%", value.status, value.capacity),
+                ),
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 fn preferences_path() -> Result<PathBuf> {
@@ -564,13 +621,41 @@ mod tests {
             enabled: true,
             threshold: 80,
         };
-        assert!(should_refresh_charge(PowerSource::Ac, charge, Some(76)));
-        assert!(!should_refresh_charge(PowerSource::Ac, charge, Some(79)));
-        assert!(!should_refresh_charge(PowerSource::Ac, charge, Some(80)));
+        let stalled = BatteryReading {
+            capacity: 74,
+            status: "Not charging".into(),
+        };
+        assert!(should_refresh_charge(
+            PowerSource::Ac,
+            charge,
+            Some(&stalled)
+        ));
+        for capacity in [79, 80, 100] {
+            let battery = BatteryReading {
+                capacity,
+                status: "Not charging".into(),
+            };
+            assert!(!should_refresh_charge(
+                PowerSource::Ac,
+                charge,
+                Some(&battery)
+            ));
+        }
+        for status in ["Charging", "Discharging", "Full", "Unknown"] {
+            let battery = BatteryReading {
+                capacity: 74,
+                status: status.into(),
+            };
+            assert!(!should_refresh_charge(
+                PowerSource::Ac,
+                charge,
+                Some(&battery)
+            ));
+        }
         assert!(!should_refresh_charge(
             PowerSource::Battery,
             charge,
-            Some(76)
+            Some(&stalled)
         ));
         assert!(!should_refresh_charge(
             PowerSource::Ac,
@@ -578,9 +663,58 @@ mod tests {
                 enabled: false,
                 threshold: 80,
             },
-            Some(76),
+            Some(&stalled),
         ));
         assert!(!should_refresh_charge(PowerSource::Ac, charge, None));
+    }
+
+    #[test]
+    fn charge_recovery_requires_charging_or_reaching_the_limit() {
+        assert!(!charge_recovered(
+            &BatteryReading {
+                capacity: 74,
+                status: "Not charging".into()
+            },
+            80
+        ));
+        assert!(!charge_recovered(
+            &BatteryReading {
+                capacity: 74,
+                status: "Unknown".into()
+            },
+            80
+        ));
+        assert!(charge_recovered(
+            &BatteryReading {
+                capacity: 74,
+                status: "Charging".into()
+            },
+            80
+        ));
+        assert!(charge_recovered(
+            &BatteryReading {
+                capacity: 79,
+                status: "Not charging".into()
+            },
+            80
+        ));
+    }
+
+    #[test]
+    fn battery_reading_requires_valid_capacity_and_status() {
+        let directory = tempdir().unwrap();
+        let battery = directory.path().join("BAT0");
+        fs::create_dir(&battery).unwrap();
+        fs::write(battery.join("capacity"), "74\n").unwrap();
+        assert!(battery_reading_from(directory.path()).is_none());
+        fs::write(battery.join("status"), "Not charging\n").unwrap();
+        let reading = battery_reading_from(directory.path()).unwrap();
+        assert_eq!(reading.capacity, 74);
+        assert_eq!(reading.status, "Not charging");
+        for invalid in ["101", "255", "invalid"] {
+            fs::write(battery.join("capacity"), invalid).unwrap();
+            assert!(battery_reading_from(directory.path()).is_none());
+        }
     }
 
     #[test]

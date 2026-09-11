@@ -58,7 +58,12 @@ narrowed here to one Razer product ID.
 
 Automation is off by default. When enabled, the loaded panel reconciles the
 selected settings at shell startup and whenever UPower reports a power-source
-change. Independently of those optional preferences, the loaded panel checks
+change. External power detection includes USB-C/PD supplies as well as the
+barrel adapter, so an offline barrel adapter does not select battery settings
+while USB-C power is connected. Peripheral supplies are ignored, and unreadable
+or invalid supply state is reported instead of silently selecting battery mode.
+
+Independently of those optional preferences, the loaded panel checks
 UPower for an enabled Battery Health Optimizer stuck below its limit on AC,
 even while the panel is closed. Recovery runs at most once per minute and only
 when the battery reports `Not charging` more than one percentage point below

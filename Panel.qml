@@ -2,6 +2,7 @@ import "Model.js" as Model
 import QtQuick
 import QtQuick.Effects
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.UPower
 import qs.Commons
@@ -21,6 +22,8 @@ Panel {
     property bool initialReconcileDone: false
     property bool statusTimedOut: false
     property bool actionTimedOut: false
+    property bool statusStarted: false
+    property bool actionStarted: false
     readonly property string helperPath: "/usr/bin/omarchy-razer-blade"
     readonly property int maximumHelperOutput: 65536
     readonly property var power: Model.capability(status, "power")
@@ -30,7 +33,6 @@ Panel {
     readonly property var preferences: Model.capability(status, "preferences")
     readonly property var powerSource: Model.capability(status, "power_source")
     readonly property string deviceAccess: Model.deviceAccess(status)
-    readonly property bool needsDeviceAccess: deviceAccess === "permission_denied"
     readonly property string visibleError: actionError !== "" ? actionError : (automationError !== "" ? automationError : statusError)
     readonly property string powerMode: Model.powerMode(power)
     readonly property bool ready: deviceAccess === "ready"
@@ -79,13 +81,48 @@ Panel {
         Qt.callLater(preferencesPane.forceActiveFocus);
     }
 
+    function missingRuntimeMessage() {
+        return String(statusStderr.text || "Razer Blade runtime unavailable. Install the omarchy-razer-blade package.").trim();
+    }
+
+    function finishStatusIfStillLoading() {
+        if (!root.loading)
+            return ;
+        if (statusProc.running)
+            statusProc.running = false;
+        root.loading = false;
+        if (root.statusTimedOut) {
+            root.status = null;
+            root.statusError = "Razer Blade status timed out";
+            return ;
+        }
+        if (!root.status)
+            root.statusError = root.missingRuntimeMessage();
+    }
+
+    function finishActionIfStillRunning() {
+        if (root.actionKind === "")
+            return ;
+        if (actionProc.running)
+            actionProc.running = false;
+        var message = root.actionTimedOut ? "Razer Blade action timed out" : "Razer Blade runtime unavailable. Install the omarchy-razer-blade package.";
+        if (root.actionKind === "reconcile")
+            root.automationError = message;
+        else
+            root.actionError = message;
+        root.actionKind = "";
+        root.refresh();
+    }
+
     function refresh() {
         if (statusProc.running)
             return ;
 
         loading = true;
         statusTimedOut = false;
+        statusStarted = false;
         statusProc.running = true;
+        statusStartWatchdog.restart();
     }
 
     function applyStatus(raw) {
@@ -101,7 +138,7 @@ Panel {
             return ;
         }
         status = parsed.value;
-        statusError = Model.firstError(status);
+        statusError = Model.readyCapabilityError(status);
         if (ready && !initialReconcileDone) {
             initialReconcileDone = true;
             Qt.callLater(scheduleReconcile);
@@ -121,7 +158,9 @@ Panel {
             actionError = "";
 
         actionProc.command = [helperPath].concat(args);
+        actionStarted = false;
         actionProc.running = true;
+        actionStartWatchdog.restart();
     }
 
     function runSet(args) {
@@ -149,17 +188,9 @@ Panel {
     }
 
     function heroMeta() {
-        if (busy)
-            return actionKind === "reconcile" ? "APPLYING POWER PREFERENCES" : "APPLYING";
-
-        if (loading && !status)
-            return "READING HARDWARE";
-
-        if (visibleError !== "")
-            return "NEEDS ATTENTION";
-
-        if (!ready)
-            return "NOT CONNECTED";
+        var attention = Model.heroState(busy, actionKind, loading, status, visibleError, deviceAccess);
+        if (attention !== "")
+            return attention;
 
         return Model.titleCase(powerMode) + " · " + (display ? display.refresh_hz + " HZ" : "DISPLAY UNAVAILABLE");
     }
@@ -207,11 +238,27 @@ Panel {
         target: UPower
     }
 
+    Connections {
+        function onRawEvent(event) {
+            if (!event || !event.name)
+                return;
+            if (String(event.name) !== "configreloaded")
+                return;
+            if (root.ready)
+                compositorReloadDebounce.restart();
+        }
+
+        target: Hyprland
+    }
+
     Process {
         id: statusProc
 
         command: [root.helperPath, "status"]
-        onStarted: statusDeadline.restart()
+        onStarted: {
+            root.statusStarted = true;
+            statusDeadline.restart();
+        }
         onExited: function(exitCode) {
             statusDeadline.stop();
             statusKillDeadline.stop();
@@ -241,7 +288,10 @@ Panel {
     Process {
         id: actionProc
 
-        onStarted: actionDeadline.restart()
+        onStarted: {
+            root.actionStarted = true;
+            actionDeadline.restart();
+        }
         onExited: function(exitCode) {
             actionDeadline.stop();
             actionKillDeadline.stop();
@@ -326,12 +376,45 @@ Panel {
         onTriggered: root.refresh()
     }
 
+    Timer {
+        id: statusStartWatchdog
+
+        interval: 250
+        onTriggered: {
+            if (!root.loading || root.statusStarted)
+                return ;
+            root.finishStatusIfStillLoading();
+        }
+    }
+
+    Timer {
+        id: actionStartWatchdog
+
+        interval: 250
+        onTriggered: {
+            if (root.actionKind === "" || root.actionStarted)
+                return ;
+            root.finishActionIfStillRunning();
+        }
+    }
+
+    Timer {
+        id: compositorReloadDebounce
+
+        interval: 250
+        onTriggered: {
+            if (root.ready)
+                root.scheduleReconcile();
+        }
+    }
+
     // UPower also reports charge drift while AC stays connected. Reconcile a
     // stalled battery even with the panel closed, at most once per minute.
     Timer {
         interval: 60000
         running: root.chargeRecoveryNeeded
         repeat: true
+        triggeredOnStart: true
         onTriggered: {
             if (!root.busy)
                 root.scheduleReconcile();
@@ -444,9 +527,9 @@ Panel {
                 }
 
                 Text {
-                    visible: !root.ready
+                    visible: Model.hardwareUnavailableMessage(root.status) !== ""
                     width: parent.width
-                    text: root.needsDeviceAccess ? "Reinstall the omarchy-razer-blade package to restore hardware access." : "The supported Razer Blade is not available."
+                    text: Model.hardwareUnavailableMessage(root.status)
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: root.barForeground

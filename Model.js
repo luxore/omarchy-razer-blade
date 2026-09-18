@@ -34,6 +34,33 @@ function deviceAccess(status) {
   return String(status.device.access || "")
 }
 
+function readyCapabilityError(status) {
+  if (deviceAccess(status) !== "ready") return ""
+  return firstError(status)
+}
+
+function hardwareUnavailableMessage(status) {
+  var access = deviceAccess(status)
+  if (!status || !status.device || access === "ready") return ""
+  if (access === "permission_denied")
+    return "Reinstall the omarchy-razer-blade package to restore hardware access."
+  return "The supported Razer Blade is not available."
+}
+
+function heroState(busy, actionKind, loading, status, visibleError, deviceAccessValue) {
+  if (busy)
+    return actionKind === "reconcile" ? "APPLYING POWER PREFERENCES" : "APPLYING"
+  if (loading && !status)
+    return "READING HARDWARE"
+  if (visibleError !== "")
+    return "NEEDS ATTENTION"
+  if (deviceAccessValue === "permission_denied")
+    return "DEVICE ACCESS NEEDED"
+  if (deviceAccessValue !== "ready")
+    return "NOT CONNECTED"
+  return ""
+}
+
 function titleCase(value) {
   var text = String(value || "")
   return text.length ? text.charAt(0).toUpperCase() + text.slice(1) : "Unknown"

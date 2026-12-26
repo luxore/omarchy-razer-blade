@@ -218,10 +218,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_output_is_bounded_on_a_utf8_boundary() {
-        let value = "é".repeat(MAX_STDERR_BYTES);
-        let truncated = truncate_utf8(&value, MAX_STDERR_BYTES - 1);
-        assert!(truncated.len() < MAX_STDERR_BYTES);
-        assert!(truncated.is_char_boundary(truncated.len()));
+    fn fv_utf8_prefix() {
+        // One representative of each UTF-8 width, all words up to length five.
+        for length in 0..=5 {
+            for mut code in 0..4usize.pow(length) {
+                let word: String = (0..length)
+                    .map(|_| {
+                        let ch = ['a', 'é', '明', '🌱'][code % 4];
+                        code /= 4;
+                        ch
+                    })
+                    .collect();
+                for budget in 0..=word.len() + 1 {
+                    let prefix = truncate_utf8(&word, budget);
+                    assert!(word.starts_with(prefix) && prefix.len() <= budget);
+                    if let Some(next) = word[prefix.len()..].chars().next() {
+                        assert!(prefix.len() + next.len_utf8() > budget);
+                    }
+                }
+            }
+        }
+        for ch in ['a', 'é', '明', '🌱'] {
+            let value = ch.to_string().repeat(MAX_STDERR_BYTES);
+            for limit in MAX_STDERR_BYTES - 4..=MAX_STDERR_BYTES {
+                assert_eq!(
+                    truncate_utf8(&value, limit),
+                    ch.to_string().repeat(limit / ch.len_utf8())
+                );
+            }
+        }
     }
 }

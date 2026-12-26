@@ -158,8 +158,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refresh_rates_are_filtered_to_native_resolution() {
-        let monitor = HyprMonitor {
+    fn fv_native_rates() {
+        let mut monitor = HyprMonitor {
             name: "eDP-2".into(),
             description: "panel".into(),
             width: 2560,
@@ -169,12 +169,32 @@ mod tests {
             y: 0,
             scale: 1.6,
             disabled: false,
-            available_modes: vec![
-                "2560x1440@240.00Hz".into(),
-                "2560x1440@60.00Hz".into(),
-                "1920x1080@60.00Hz".into(),
-            ],
+            available_modes: Vec::new(),
         };
-        assert_eq!(refresh_rates(&monitor), vec![60, 240]);
+        // All ordered lists of up to three entries, including duplicate,
+        // non-native, rounded and malformed modes.
+        let alphabet = [
+            ("2560x1440@240.00Hz", Some(240)),
+            ("2560x1440@60.00Hz", Some(60)),
+            ("1920x1080@60.00Hz", None),
+            ("2560x1080@120Hz", None),
+            ("2560x1440@59.94Hz", Some(60)),
+            ("2560x1440@119.50Hz", Some(120)),
+            ("2560x1440@90", None),
+            ("2560x1440@badHz", None),
+        ];
+        for length in 0..=3 {
+            for mut code in 0..alphabet.len().pow(length) {
+                monitor.available_modes.clear();
+                let mut expected = std::collections::BTreeSet::new();
+                for _ in 0..length {
+                    let (mode, rate) = alphabet[code % alphabet.len()];
+                    code /= alphabet.len();
+                    monitor.available_modes.push(mode.into());
+                    expected.extend(rate);
+                }
+                assert_eq!(refresh_rates(&monitor), Vec::from_iter(expected));
+            }
+        }
     }
 }

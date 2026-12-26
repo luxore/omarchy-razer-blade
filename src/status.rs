@@ -114,10 +114,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permission_denied_serializes_as_a_device_state() {
-        assert_eq!(
-            serde_json::to_string(&DeviceAccess::PermissionDenied).unwrap(),
-            r#""permission_denied""#
-        );
+    fn fv_device_labels() {
+        use DeviceAccess::*;
+        for state in [Ready, PermissionDenied, NotFound, Error] {
+            let label = match state {
+                Ready => "ready",
+                PermissionDenied => "permission_denied",
+                NotFound => "not_found",
+                Error => "error",
+            };
+            assert_eq!(serde_json::to_value(state).unwrap(), label);
+        }
     }
 }

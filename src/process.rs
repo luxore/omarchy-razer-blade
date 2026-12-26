@@ -125,6 +125,20 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn fv_reader_prefix() {
+        let bytes: Vec<_> = (0..=255).collect();
+        for length in 0..=bytes.len() {
+            for limit in 0..=bytes.len() {
+                let mut reader = &bytes[..length];
+                let prefix = read_capped(&mut reader, limit).unwrap();
+                let consumed = length.min(limit) + usize::from(length > limit);
+                assert_eq!(prefix, bytes[..consumed]);
+                assert_eq!(reader, &bytes[consumed..length]);
+            }
+        }
+    }
+
+    #[test]
     fn output_is_capped() {
         let error = run_bounded("/usr/bin/printf", &["123456789"], Duration::from_secs(1), 8)
             .err()

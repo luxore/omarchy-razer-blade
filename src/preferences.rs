@@ -595,16 +595,47 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn defaults_are_opt_in_and_match_the_blade_panel() {
-        let preferences = Preferences::default();
-        assert!(!preferences.display.enabled);
-        assert!(!preferences.power.enabled);
-        assert_eq!(preferences.display_target(PowerSource::Ac), 240);
-        assert_eq!(preferences.display_target(PowerSource::Battery), 60);
-        assert_eq!(
-            preferences.power_target(PowerSource::Battery),
-            PowerMode::Silent
-        );
+    fn fv_preference_targets() {
+        use PowerMode::*;
+        let defaults = Preferences::default();
+        assert_eq!(defaults.schema_version, 1);
+        assert!(!defaults.display.enabled && !defaults.power.enabled);
+        let modes = [Balanced, Gaming, Creator, Silent, Custom];
+        for (source, rate, mode) in [
+            (PowerSource::Ac, 240, Balanced),
+            (PowerSource::Battery, 60, Silent),
+        ] {
+            assert_eq!(defaults.display_target(source), rate);
+            assert_eq!(defaults.power_target(source), mode);
+            for ac in modes {
+                for battery in modes {
+                    for flags in 0..4 {
+                        for rates in [[240, 60], [60, 240], [0, 60], [240, 0], [0, 0]] {
+                            let settings = Preferences {
+                                display: PowerAware {
+                                    enabled: flags & 1 != 0,
+                                    ac: rates[0],
+                                    battery: rates[1],
+                                },
+                                power: PowerAware {
+                                    enabled: flags & 2 != 0,
+                                    ac,
+                                    battery,
+                                },
+                                ..defaults.clone()
+                            };
+                            let index = usize::from(source == PowerSource::Battery);
+                            assert_eq!(settings.display_target(source), rates[index]);
+                            assert_eq!(settings.power_target(source), [ac, battery][index]);
+                            assert_eq!(
+                                settings.validate().is_ok(),
+                                !rates.contains(&0) && ac != Custom && battery != Custom
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -622,196 +653,135 @@ mod tests {
     }
 
     #[test]
-    fn power_source_uses_the_live_mains_online_state() {
-        let directory = tempdir().unwrap();
-        let ac = directory.path().join("AC0");
-        fs::create_dir(&ac).unwrap();
-        fs::write(ac.join("type"), "Mains\n").unwrap();
-        fs::write(ac.join("online"), "0\n").unwrap();
-        assert_eq!(
-            power_source_from(directory.path()).unwrap(),
-            PowerSource::Battery
-        );
-        fs::write(ac.join("online"), "1\n").unwrap();
-        assert_eq!(
-            power_source_from(directory.path()).unwrap(),
-            PowerSource::Ac
-        );
-    }
-
-    #[test]
-    fn charge_refresh_only_repairs_an_enabled_limit_below_capacity_target() {
-        let charge = crate::hid::BatteryHealth {
-            enabled: true,
-            threshold: 80,
-        };
-        let stalled = BatteryReading {
-            capacity: 74,
-            status: "Not charging".into(),
-        };
-        assert!(should_refresh_charge(
-            PowerSource::Ac,
-            charge,
-            Some(&stalled)
-        ));
-        for capacity in [79, 80, 100] {
-            let battery = BatteryReading {
-                capacity,
-                status: "Not charging".into(),
-            };
-            assert!(!should_refresh_charge(
-                PowerSource::Ac,
-                charge,
-                Some(&battery)
-            ));
-        }
-        let draining = BatteryReading {
-            capacity: 74,
-            status: "Discharging".into(),
-        };
-        assert!(should_refresh_charge(
-            PowerSource::Ac,
-            charge,
-            Some(&draining)
-        ));
-        assert!(!should_refresh_charge(
-            PowerSource::Battery,
-            charge,
-            Some(&draining)
-        ));
-        for status in ["Charging", "Full", "Unknown"] {
-            let battery = BatteryReading {
-                capacity: 74,
-                status: status.into(),
-            };
-            assert!(!should_refresh_charge(
-                PowerSource::Ac,
-                charge,
-                Some(&battery)
-            ));
-        }
-        assert!(!should_refresh_charge(
-            PowerSource::Battery,
-            charge,
-            Some(&stalled)
-        ));
-        assert!(!should_refresh_charge(
-            PowerSource::Ac,
-            crate::hid::BatteryHealth {
-                enabled: false,
-                threshold: 80,
-            },
-            Some(&stalled),
-        ));
-        assert!(!should_refresh_charge(PowerSource::Ac, charge, None));
-    }
-
-    #[test]
-    fn charge_recovery_requires_charging_or_reaching_the_limit() {
-        assert!(!charge_recovered(
-            &BatteryReading {
-                capacity: 74,
-                status: "Not charging".into()
-            },
-            80
-        ));
-        assert!(!charge_recovered(
-            &BatteryReading {
-                capacity: 74,
-                status: "Unknown".into()
-            },
-            80
-        ));
-        assert!(charge_recovered(
-            &BatteryReading {
-                capacity: 74,
-                status: "Charging".into()
-            },
-            80
-        ));
-        assert!(charge_recovered(
-            &BatteryReading {
-                capacity: 79,
-                status: "Not charging".into()
-            },
-            80
-        ));
-    }
-
-    #[test]
-    fn battery_reading_requires_valid_capacity_and_status() {
-        let directory = tempdir().unwrap();
-        let battery = directory.path().join("BAT0");
-        fs::create_dir(&battery).unwrap();
-        fs::write(battery.join("capacity"), "74\n").unwrap();
-        assert!(battery_reading_from(directory.path()).is_none());
-        fs::write(battery.join("status"), "Not charging\n").unwrap();
-        let reading = battery_reading_from(directory.path()).unwrap();
-        assert_eq!(reading.capacity, 74);
-        assert_eq!(reading.status, "Not charging");
-        for invalid in ["101", "255", "invalid"] {
-            fs::write(battery.join("capacity"), invalid).unwrap();
-            assert!(battery_reading_from(directory.path()).is_none());
-        }
-    }
-
-    #[test]
-    fn usb_power_overrides_offline_mains_and_ignores_peripherals() {
-        let directory = tempdir().unwrap();
-        let ac = directory.path().join("AC0");
-        let usb = directory.path().join("ucsi-source");
-        fs::create_dir(&ac).unwrap();
-        fs::create_dir(&usb).unwrap();
-        fs::write(ac.join("type"), "Mains\n").unwrap();
-        fs::write(ac.join("online"), "0\n").unwrap();
-        for kind in ["USB", "USB_C", "USB_PD", "USB_PD_DRP"] {
-            fs::write(usb.join("type"), kind).unwrap();
-            for online in ["1", "2"] {
-                fs::write(usb.join("online"), online).unwrap();
-                assert_eq!(
-                    power_source_from(directory.path()).unwrap(),
-                    PowerSource::Ac
-                );
+    fn fv_external_supply_precedence() {
+        // Missing, offline, standard online, programmable online, malformed.
+        let readings = [None, Some("0"), Some("1"), Some("2"), Some("invalid")];
+        for kind in ["Mains", "USB", "USB_C", "USB_PD", "USB_PD_DRP", "Battery"] {
+            for scope in [None, Some("System"), Some("Device")] {
+                for mains in std::iter::once(None).chain(readings.map(Some)) {
+                    for other in readings {
+                        let dir = tempdir().unwrap();
+                        let mut active = Vec::new();
+                        for (name, ty, role, reading) in [
+                            ("AC0", "Mains", None, mains.flatten()),
+                            ("ucsi-source", kind, scope, other),
+                        ] {
+                            if name == "AC0" && mains.is_none() {
+                                continue;
+                            }
+                            let path = dir.path().join(name);
+                            fs::create_dir(&path).unwrap();
+                            fs::write(path.join("type"), format!("{ty}\n")).unwrap();
+                            if let Some(role) = role {
+                                fs::write(path.join("scope"), role).unwrap();
+                            }
+                            if let Some(value) = reading {
+                                fs::write(path.join("online"), value).unwrap();
+                            }
+                            if ty != "Battery" && role != Some("Device") {
+                                active.push(reading);
+                            }
+                        }
+                        let expected = if active.contains(&Some("1")) || active.contains(&Some("2"))
+                        {
+                            Some(PowerSource::Ac)
+                        } else if !active.is_empty() && active.iter().all(|r| *r == Some("0")) {
+                            Some(PowerSource::Battery)
+                        } else {
+                            None
+                        };
+                        assert_eq!(power_source_from(dir.path()).ok(), expected);
+                    }
+                }
             }
         }
-        fs::write(usb.join("scope"), "Device\n").unwrap();
-        assert_eq!(
-            power_source_from(directory.path()).unwrap(),
-            PowerSource::Battery
-        );
-        fs::write(usb.join("scope"), "System\n").unwrap();
-        fs::write(usb.join("online"), "0\n").unwrap();
-        assert_eq!(
-            power_source_from(directory.path()).unwrap(),
-            PowerSource::Battery
-        );
     }
 
     #[test]
-    fn unknown_supply_state_never_silently_selects_battery() {
-        let directory = tempdir().unwrap();
-        let usb = directory.path().join("USB0");
-        fs::create_dir(&usb).unwrap();
-        fs::write(usb.join("type"), "USB_PD\n").unwrap();
-        assert!(power_source_from(directory.path()).is_err());
-        fs::write(usb.join("online"), "invalid\n").unwrap();
-        assert!(power_source_from(directory.path()).is_err());
-        let ac = directory.path().join("AC0");
-        fs::create_dir(&ac).unwrap();
-        fs::write(ac.join("type"), "Mains\n").unwrap();
-        fs::write(ac.join("online"), "1\n").unwrap();
-        assert_eq!(
-            power_source_from(directory.path()).unwrap(),
-            PowerSource::Ac
-        );
+    fn fv_charge_decisions() {
+        for threshold in (50..=80).step_by(5) {
+            for status in [
+                "Not charging",
+                "Discharging",
+                "Charging",
+                "Full",
+                "Unknown",
+                "",
+            ] {
+                for capacity in 0..=100u8 {
+                    let reading = BatteryReading {
+                        capacity,
+                        status: status.into(),
+                    };
+                    let shortfall = i16::from(threshold) - i16::from(capacity);
+                    assert_eq!(
+                        charge_recovered(&reading, threshold),
+                        status == "Charging" || shortfall <= 1
+                    );
+                    for source in [PowerSource::Ac, PowerSource::Battery] {
+                        for enabled in [true, false] {
+                            let charge = crate::hid::BatteryHealth { enabled, threshold };
+                            let eligible = ["Not charging", "Discharging"].contains(&status);
+                            let expected =
+                                enabled && source == PowerSource::Ac && eligible && shortfall >= 2;
+                            assert_eq!(
+                                should_refresh_charge(source, charge, Some(&reading)),
+                                expected
+                            );
+                        }
+                    }
+                }
+            }
+            for source in [PowerSource::Ac, PowerSource::Battery] {
+                for enabled in [true, false] {
+                    let charge = crate::hid::BatteryHealth { enabled, threshold };
+                    assert!(!should_refresh_charge(source, charge, None));
+                }
+            }
+        }
     }
 
     #[test]
-    fn invalid_preferences_fail_instead_of_falling_back() {
+    fn fv_battery_reading() {
+        for name in ["BAT0", "other"] {
+            for status in [None, Some("Not charging"), Some("Charging")] {
+                let dir = tempdir().unwrap();
+                let battery = dir.path().join(name);
+                fs::create_dir(&battery).unwrap();
+                if let Some(value) = status {
+                    fs::write(battery.join("status"), format!("{value}\n")).unwrap();
+                }
+                for capacity in -1..=256 {
+                    fs::write(battery.join("capacity"), format!("{capacity}\n")).unwrap();
+                    let expected = status
+                        .filter(|_| name == "BAT0" && (0..=100).contains(&capacity))
+                        .map(|s| (capacity, s.to_string()));
+                    assert_eq!(
+                        battery_reading_from(dir.path()).map(|r| (i32::from(r.capacity), r.status)),
+                        expected
+                    );
+                }
+                fs::write(battery.join("capacity"), "invalid").unwrap();
+                assert!(battery_reading_from(dir.path()).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn fv_stored_schema() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("preferences.json");
-        fs::write(&path, r#"{"schema_version":99}"#).unwrap();
-        assert!(load_from(&path).is_err());
+        for version in 0..=u8::MAX {
+            fs::write(
+                &path,
+                serde_json::json!({"schema_version": version}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                load_from(&path).ok(),
+                (version == 1).then(Preferences::default)
+            );
+        }
     }
 
     #[test]
@@ -841,8 +811,23 @@ mod tests {
     }
 
     #[test]
-    fn both_power_aware_refresh_targets_must_exist() {
-        assert!(validate_refresh_targets(240, 60, &[60, 240]).is_ok());
-        assert!(validate_refresh_targets(240, 120, &[60, 240]).is_err());
+    fn fv_refresh_target_membership() {
+        let rates = [60, 120, 240];
+        for mask in 0usize..8 {
+            let available: Vec<_> = rates
+                .iter()
+                .enumerate()
+                .filter_map(|(i, rate)| (mask & (1 << i) != 0).then_some(*rate))
+                .collect();
+            for (i, ac) in rates.iter().enumerate() {
+                for (j, battery) in rates.iter().enumerate() {
+                    let required = (1 << i) | (1 << j);
+                    assert_eq!(
+                        validate_refresh_targets(*ac, *battery, &available).is_ok(),
+                        mask & required == required
+                    );
+                }
+            }
+        }
     }
 }

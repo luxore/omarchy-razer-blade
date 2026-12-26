@@ -79,6 +79,19 @@ pub struct BatteryHealth {
     pub threshold: u8,
 }
 
+impl BatteryHealth {
+    fn decode(raw: u8) -> Self {
+        Self {
+            enabled: raw & 0x80 != 0,
+            threshold: raw & 0x7f,
+        }
+    }
+
+    fn encode(self) -> u8 {
+        self.threshold | if self.enabled { 0x80 } else { 0 }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PowerState {
     pub cpu: PowerMode,
@@ -191,15 +204,12 @@ impl BladeHid {
     pub fn battery_health(&self) -> Result<BatteryHealth> {
         let response = self.transact(Report::new(0x07, 0x92, &[0x00])?)?;
         let raw = response.arg(0)?;
-        Ok(BatteryHealth {
-            enabled: raw & 0x80 != 0,
-            threshold: raw & 0x7f,
-        })
+        Ok(BatteryHealth::decode(raw))
     }
 
     pub fn set_battery_health(&self, enabled: bool, threshold: u8) -> Result<BatteryHealth> {
         validate_threshold(threshold)?;
-        let raw = threshold | if enabled { 0x80 } else { 0 };
+        let raw = BatteryHealth { enabled, threshold }.encode();
         self.write_battery_health(raw)?;
         let actual = self.battery_health()?;
         if actual.enabled != enabled || actual.threshold != threshold {
@@ -549,32 +559,40 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn report_layout_and_crc_match_razer_protocol() {
-        let report = Report::new(0x07, 0x92, &[0]).unwrap();
-        assert_eq!(report.0.len(), 91);
-        assert_eq!(&report.0[6..10], &[1, 0x07, 0x92, 0]);
-        assert_eq!(
-            report.0[89],
-            report.0[2..88].iter().fold(0, |crc, b| crc ^ b)
-        );
-    }
-
-    #[test]
-    fn battery_health_encoding_is_lossless() {
-        for threshold in (50..=80).step_by(5) {
-            let raw = threshold | 0x80;
-            assert_ne!(raw & 0x80, 0);
-            assert_eq!(raw & 0x7f, threshold);
+    fn fv_report_layout() {
+        // In-memory format only. Exhaust the one-byte payload and every
+        // length through the first rejected size with each repeated byte.
+        for byte in 0..=u8::MAX {
+            for size in 0..=81 {
+                let result = Report::new(0x07, 0x92, &vec![byte; size]);
+                if size > 80 {
+                    assert!(result.is_err());
+                    continue;
+                }
+                let report = result.unwrap();
+                let mut expected = [0_u8; 91];
+                expected[2] = 0x1f;
+                expected[6..9].copy_from_slice(&[size as u8, 7, 0x92]);
+                expected[9..9 + size].fill(byte);
+                let odd = size.min(79) % 2 == 1;
+                expected[89] = 0x1f ^ size as u8 ^ 7 ^ 0x92 ^ if odd { byte } else { 0 };
+                assert_eq!(report.0, expected);
+            }
         }
     }
 
     #[test]
-    fn threshold_rejects_unsafe_or_ambiguous_values() {
-        assert!(validate_threshold(50).is_ok());
-        assert!(validate_threshold(80).is_ok());
-        assert!(validate_threshold(49).is_err());
-        assert!(validate_threshold(81).is_err());
-        assert!(validate_threshold(67).is_err());
+    fn fv_charge_settings() {
+        for raw in 0..=u8::MAX {
+            let health = BatteryHealth::decode(raw);
+            assert_eq!(health.enabled, raw >= 128);
+            assert_eq!(health.threshold, raw % 128);
+            assert_eq!(health.encode(), raw);
+            assert_eq!(
+                validate_threshold(raw).is_ok(),
+                (0..7).any(|i| raw == 50 + i * 5)
+            );
+        }
     }
 
     #[test]
